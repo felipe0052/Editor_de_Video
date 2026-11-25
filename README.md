@@ -4,6 +4,19 @@ Editor de vídeo pessoal para desktop (Linux), com assistente de IA que edita a 
 
 Feito com **Tauri 2 + React + TypeScript** (interface) e **Rust + FFmpeg** (motor). A IA usa a **Claude API**, e as legendas usam o **Whisper** rodando no próprio PC.
 
+## ⬇️ Baixar e usar (sem compilar nada)
+
+Entre em **[Releases → última versão](https://github.com/felipe0052/Editor_de_Video/releases/latest)** e baixe um destes arquivos:
+
+| Arquivo | Como usar |
+|---|---|
+| `Editor de Video_x.y.z_amd64.AppImage` | Dê permissão para executar (botão direito → Propriedades → *Permitir executar*) e abra com dois cliques. Antes, instale o FFmpeg: `sudo apt install ffmpeg` |
+| `Editor de Video_x.y.z_amd64.deb` | Rode `sudo apt install ./Editor*.deb`. Isso já instala o FFmpeg, e o app aparece no menu |
+
+Na primeira vez, cole sua chave da Claude API no painel **Assistente IA**. As legendas (Whisper) funcionam offline e já vêm dentro do executável.
+
+> Os arquivos têm cerca de 450 MB porque incluem o modelo de transcrição.
+
 ## Recursos
 
 - Timeline com trilhas de vídeo, áudio, texto e legendas. Dá para arrastar, aparar, dividir (`S`), excluir, desfazer e refazer, e dar zoom.
@@ -56,3 +69,13 @@ src-tauri/src/          backend (Rust)
   transcribe.rs         Whisper
 scripts/setup.sh        prepara uma máquina nova
 ```
+
+## Publicar uma nova versão (para o dono do repositório)
+
+1. Mude a versão em `src-tauri/tauri.conf.json` (por exemplo, `0.2.0`).
+2. Faça o commit e envie uma tag com o mesmo número:
+   ```bash
+   git commit -am "versão 0.2.0" && git push
+   git tag v0.2.0 && git push origin v0.2.0
+   ```
+3. O GitHub Actions compila tudo em cerca de 15 minutos e publica os arquivos em **Releases**.

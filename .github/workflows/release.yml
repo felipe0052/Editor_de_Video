@@ -1,0 +1,68 @@
+# Gera os executáveis (.AppImage e .deb) e publica na aba "Releases" do GitHub.
+# Dispara quando você envia uma tag de versão:  git tag v0.1.0 && git push origin v0.1.0
+name: Publicar executáveis
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    # Ubuntu 22.04: glibc mais antiga, então o executável roda em mais distribuições
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pacotes do sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev cmake
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Compilar Whisper (portável, sem otimizações específicas de CPU)
+        run: |
+          git clone --depth 1 https://github.com/ggml-org/whisper.cpp tools/whisper.cpp
+          cmake -S tools/whisper.cpp -B tools/whisper.cpp/build -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DGGML_NATIVE=OFF
+          cmake --build tools/whisper.cpp/build -j "$(nproc)" --target whisper-cli
+
+      - name: Baixar modelo do Whisper
+        run: |
+          mkdir -p tools/models
+          curl -L -o tools/models/ggml-small.bin \
+            https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
+
+      - run: npm ci
+
+      - name: Gerar e publicar
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
+          releaseName: "Editor de Vídeo ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}"
+          releaseBody: |
+            ## Como usar
+            **AppImage (mais fácil):** baixe o `.AppImage`, clique com o botão direito → Propriedades → permitir executar, e dê dois cliques.
+            Precisa do FFmpeg instalado: `sudo apt install ffmpeg`
+
+            **.deb (Ubuntu/Pop!_OS/Debian):** `sudo apt install ./Editor*.deb` — já instala o FFmpeg junto.
+
+            Na primeira vez, cole sua chave da Claude API no painel "Assistente IA" (crie em console.anthropic.com).
+          releaseDraft: false
+          prerelease: false
