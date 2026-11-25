@@ -1,5 +1,7 @@
 mod analyze;
 mod export;
+mod proc;
+mod reference;
 mod transcribe;
 
 /// Lê um arquivo de projeto (.mev) do disco.
@@ -22,6 +24,17 @@ fn files_exist(paths: Vec<String>) -> Vec<bool> {
     paths.iter().map(|p| std::path::Path::new(p).is_file()).collect()
 }
 
+/// Erros da interface vão para <temp>/editor_frontend.log.
+#[tauri::command]
+fn log_frontend(message: String) {
+    use std::io::Write;
+    let path = std::env::temp_dir().join("editor_frontend.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "--- {now}\n{message}");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -34,10 +47,13 @@ pub fn run() {
             read_text,
             write_text,
             files_exist,
+            log_frontend,
             analyze::extract_frames,
             analyze::detect_silences,
             analyze::detect_scenes,
-            transcribe::transcribe
+            analyze::sync_audio,
+            transcribe::transcribe,
+            reference::fetch_reference
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

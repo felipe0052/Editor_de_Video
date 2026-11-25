@@ -47,6 +47,11 @@ jobs:
           curl -L -o tools/models/ggml-small.bin \
             https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
 
+      - name: Baixar yt-dlp (vídeos de referência do YouTube)
+        run: |
+          curl -L -o tools/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux
+          chmod +x tools/yt-dlp
+
       - run: npm ci
 
       - name: Gerar e publicar
@@ -63,6 +68,6 @@ jobs:
 
             **.deb (Ubuntu/Pop!_OS/Debian):** `sudo apt install ./Editor*.deb` — já instala o FFmpeg junto.
 
-            Na primeira vez, cole sua chave da Claude API no painel "Assistente IA" (crie em console.anthropic.com).
+            Na primeira vez, cole uma chave no painel "Assistente IA": Google Gemini é grátis (aistudio.google.com); Claude é pago (console.anthropic.com).
           releaseDraft: false
           prerelease: false

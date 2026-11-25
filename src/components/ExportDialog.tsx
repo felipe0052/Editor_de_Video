@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
-import { Project, projectDuration, resolveStyle } from "../model/types";
+import { Project, isSubTrack, projectDuration, resolveStyle, trackMix, videoLayers } from "../model/types";
 
 const PRESETS = {
   "1080p": { width: 1920, height: 1080 },
@@ -37,29 +37,42 @@ export function ExportDialog({ project, onClose }: Props) {
     if (!project.clips.length) return setStatus({ ok: false, msg: "A timeline está vazia." });
     const output = await save({ defaultPath: "meu_video.mp4", filters: [{ name: "Vídeo MP4", extensions: ["mp4"] }] });
     if (!output) return;
-    const clips = project.clips.map((c) => {
+    const layers = videoLayers(project).filter((t) => !t.hidden).map((t) => t.id);
+    const clips = project.clips.flatMap((c) => {
       const m = project.media.find((x) => x.id === c.mediaId);
-      return {
-        kind: c.trackId === "t-sub" ? "subtitle" : c.text !== undefined ? "text" : (m?.kind ?? "video"),
+      const track = project.tracks.find((t) => t.id === c.trackId);
+      if (track?.kind === "video" && !layers.includes(track.id)) return []; // trilha escondida
+      const mix = trackMix(project, c.trackId);
+      return [{
+        kind: isSubTrack(c.trackId) ? "subtitle" : c.text !== undefined ? "text" : track?.kind === "audio" ? "audio" : (m?.kind ?? "video"),
         path: m?.path,
         text: c.text,
         start: c.start,
         inPoint: c.inPoint,
         duration: c.duration,
         speed: c.speed,
-        volume: c.volume,
+        volume: c.volume * mix.gain,
+        pan: Math.max(-1, Math.min(1, mix.pan + (c.audioFx?.pan ?? 0))),
+        layer: Math.max(0, layers.indexOf(c.trackId)),
+        color: c.color,
+        lut: c.lut,
+        chroma: c.chroma,
+        transform: c.transform,
+        keyframes: c.keyframes ?? [],
+        effects: c.effects,
+        audioFx: c.audioFx,
         brightness: c.brightness,
         transition: c.transition,
         fadeIn: c.fadeIn,
         fadeOut: c.fadeOut,
         style: c.text !== undefined ? resolveStyle(c) : undefined,
-      };
+      }];
     });
     setStatus(null);
     setProgress(0);
     try {
       await invoke("export_video", {
-        job: { output: output.endsWith(".mp4") ? output : output + ".mp4", ...PRESETS[preset], fps, duration: end || projectDuration(project), clips },
+        job: { output: output.endsWith(".mp4") ? output : output + ".mp4", ...PRESETS[preset], fps, duration: end || projectDuration(project), clips, normalize: !!project.normalize },
       });
       setProgress(1);
       setStatus({ ok: true, msg: `Vídeo salvo em ${output}` });

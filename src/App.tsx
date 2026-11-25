@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import "./App.css";
 import { useProject } from "./model/useProject";
-import { Clip, MediaItem, Project, emptyProject, projectDuration, uid } from "./model/types";
+import { Clip, MediaItem, Project, Track, addTrack, emptyProject, projectDuration, switchAngle, uid, videoLayers } from "./model/types";
+import { Mode, atLeast, loadMode, saveMode } from "./model/mode";
+import { applyTemplate } from "./model/looks";
+import { ModeSwitch, Welcome } from "./components/ModeSwitch";
+import { MixerDialog, MulticamDialog, MulticamStrip, TemplatesDialog } from "./components/Panels";
 import { loadProject, nameFromPath, saveProject } from "./model/file";
 import { ask, message, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -24,6 +28,14 @@ export default function App() {
   const selected = project.clips.find((c) => c.id === selectedId);
   const [exporting, setExporting] = useState(false);
   const [aiFocus, setAiFocus] = useState<ToolOutcome["focus"]>();
+  const [mode, setModeState] = useState<Mode | null>(loadMode);
+  const setMode = (m: Mode) => {
+    saveMode(m);
+    setModeState(m);
+  };
+  const [dialog, setDialog] = useState<"templates" | "mixer" | "multicam" | null>(null);
+  const changeTrack = (id: string, patch: Partial<Track>) =>
+    commit((p) => ({ ...p, tracks: p.tracks.map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
 
   // A IA lê o projeto pelo ref (sempre o mais recente, mesmo entre renders)
   const projectRef = useRef(project);
@@ -216,11 +228,28 @@ export default function App() {
   function addMediaClip(mediaId: string, trackId: string, start: number) {
     const m = project.media.find((x) => x.id === mediaId);
     const track = project.tracks.find((t) => t.id === trackId);
-    if (!m || !track || track.kind === "text") return;
-    if ((m.kind === "audio") !== (track.kind === "audio")) return; // áudio só na trilha de áudio
-    const clip: Clip = { id: uid(), trackId, mediaId, start, inPoint: 0, duration: m.duration, speed: 1, volume: 1, brightness: 0 };
+    if (!m || !track) return;
+    // Trilha errada? Leva para a certa (áudio → trilha de áudio; vídeo/imagem → trilha de vídeo).
+    // Vídeo numa trilha de áudio (só o som) é permitido a partir do modo Completo.
+    let target = track;
+    const firstAudio = project.tracks.find((t) => t.kind === "audio");
+    const mainVideo = videoLayers(project)[0];
+    if (m.kind === "audio" && track.kind !== "audio" && firstAudio) target = firstAudio;
+    else if (m.kind !== "audio" && (track.kind === "text" || (track.kind === "audio" && (m.kind === "image" || mode === "rapido"))) && mainVideo) target = mainVideo;
+    if ((m.kind === "audio") !== (target.kind === "audio") && !(m.kind === "video" && target.kind === "audio")) return;
+    const clip: Clip = { id: uid(), trackId: target.id, mediaId, start, inPoint: 0, duration: m.duration, speed: 1, volume: 1, brightness: 0 };
     commit((p) => ({ ...p, clips: [...p.clips, clip] }));
     setSelectedId(clip.id);
+  }
+
+  /** ＋ / duplo clique: põe a mídia no fim da trilha principal (ou da primeira de áudio). */
+  function appendMedia(mediaId: string) {
+    const m = project.media.find((x) => x.id === mediaId);
+    const track = m?.kind === "audio" ? project.tracks.find((t) => t.kind === "audio") : videoLayers(project)[0];
+    if (!m || !track) return;
+    const end = Math.max(0, ...project.clips.filter((c) => c.trackId === track.id).map((c) => c.start + c.duration));
+    addMediaClip(mediaId, track.id, end);
+    setTime(end);
   }
 
   function addText() {
@@ -230,7 +259,8 @@ export default function App() {
   }
 
   function splitAtPlayhead() {
-    const c = selected ?? project.clips.find((x) => x.trackId === "t-v1" && time > x.start && time < x.start + x.duration);
+    const main = videoLayers(project)[0]?.id;
+    const c = selected ?? project.clips.find((x) => x.trackId === main && time > x.start && time < x.start + x.duration);
     if (!c || time <= c.start || time >= c.start + c.duration) return;
     const left = time - c.start;
     const right: Clip = { ...c, id: uid(), start: time, inPoint: c.inPoint + left * c.speed, duration: c.duration - left };
@@ -257,15 +287,19 @@ export default function App() {
       else if (e.ctrlKey && k === "y") redo();
       else if (k === "s") splitAtPlayhead();
       else if (k === "delete" || k === "backspace") deleteSelected();
+      else if (project.multicam && mode === "pro" && /^[1-4]$/.test(k)) commit((p) => switchAngle(p, +k - 1, time));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  if (!mode) return <Welcome onPick={setMode} />;
+
   return (
-    <div className="app">
+    <div className={`app mode-${mode}`}>
       <header className="topbar">
         <strong>🎬 Editor</strong>
+        <ModeSwitch mode={mode} onChange={setMode} />
         <button onClick={newFile} title="Ctrl+N">Novo</button>
         <button onClick={openFile} title="Ctrl+O">Abrir</button>
         <button onClick={saveFile} title="Ctrl+S">Salvar</button>
@@ -275,10 +309,13 @@ export default function App() {
           {dirty && <span className="dirty" title="Alterações não salvas"> •</span>}
         </span>
         <div className="spacer" />
-        <button onClick={undo} disabled={!canUndo} title="Ctrl+Z">↶ Desfazer</button>
-        <button onClick={redo} disabled={!canRedo} title="Ctrl+Y">↷ Refazer</button>
-        <button onClick={splitAtPlayhead} title="S">✂ Dividir</button>
-        <button onClick={deleteSelected} disabled={!selectedId} title="Delete">🗑 Excluir</button>
+        <button onClick={() => setDialog("templates")} title="Estilos prontos para o projeto inteiro">🪄 Modelos</button>
+        {atLeast(mode, "pro") && <button onClick={() => setDialog("mixer")}>🎚 Mixer</button>}
+        {atLeast(mode, "pro") && <button onClick={() => setDialog("multicam")}>🎥 Multicâmera</button>}
+        <button onClick={undo} disabled={!canUndo} title="Desfazer (Ctrl+Z)">↶</button>
+        <button onClick={redo} disabled={!canRedo} title="Refazer (Ctrl+Y)">↷</button>
+        <button onClick={splitAtPlayhead} title="Dividir no cursor (S)">✂</button>
+        <button onClick={deleteSelected} disabled={!selectedId} title="Excluir (Delete)">🗑</button>
         <button className="primary" onClick={() => { setPlaying(false); setExporting(true); }}>Exportar</button>
       </header>
       <main className="workspace">
@@ -286,9 +323,37 @@ export default function App() {
           media={project.media}
           onImport={(items: MediaItem[]) => commit((p) => ({ ...p, media: [...p.media, ...items] }))}
           onAddText={addText}
+          onAdd={appendMedia}
         />
-        <Preview project={project} time={time} playing={playing} duration={duration} onTogglePlay={togglePlay} onSeek={(t) => setTime(Math.max(0, t))} />
-        <Properties project={project} clip={selected} onChange={(patch) => selectedId && updateClip(selectedId, patch)} onSubtitles={generateSubtitles} subProgress={subProgress} />
+        <Preview
+          project={project}
+          time={time}
+          playing={playing}
+          duration={duration}
+          onTogglePlay={togglePlay}
+          onSeek={(t) => setTime(Math.max(0, t))}
+          below={
+            project.multicam && mode === "pro" ? (
+              <MulticamStrip
+                project={project}
+                time={time}
+                playing={playing}
+                onSwitch={(i) => commit((p) => switchAngle(p, i, time))}
+                onClose={() => commit((p) => ({ ...p, multicam: undefined }))}
+              />
+            ) : undefined
+          }
+        />
+        <Properties
+          project={project}
+          clip={selected}
+          mode={mode}
+          time={time}
+          onSeek={(t) => setTime(Math.max(0, t))}
+          onChange={(patch) => selectedId && updateClip(selectedId, patch)}
+          onSubtitles={generateSubtitles}
+          subProgress={subProgress}
+        />
         <AiPanel
           getProject={() => projectRef.current}
           applyAi={applyAi}
@@ -306,7 +371,32 @@ export default function App() {
         onDropMedia={addMediaClip}
         onClipChange={updateClip}
         aiFocusId={aiFocus?.clipId}
+        mode={mode}
+        onTrackChange={changeTrack}
+        onAddTrack={(kind) => commit((p) => addTrack(p, kind))}
       />
+      {dialog === "templates" && (
+        <TemplatesDialog
+          onApply={(t) => {
+            commit((p) => applyTemplate(p, t));
+            setDialog(null);
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "mixer" && (
+        <MixerDialog project={project} onTrack={changeTrack} onNormalize={(v) => commit((p) => ({ ...p, normalize: v || undefined }))} onClose={() => setDialog(null)} />
+      )}
+      {dialog === "multicam" && (
+        <MulticamDialog
+          project={project}
+          onCreate={(p) => {
+            commit(() => p);
+            setDialog(null);
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {exporting && <ExportDialog project={project} onClose={() => setExporting(false)} />}
     </div>
   );

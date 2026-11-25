@@ -3,21 +3,23 @@
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use crate::proc::command;
+use std::process::Stdio;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Caminhos do whisper-cli e do modelo: primeiro os que vêm no instalador,
 /// depois a pasta `tools/` do projeto (modo desenvolvimento).
 fn whisper_paths(app: &AppHandle) -> (PathBuf, PathBuf) {
+    let exe = crate::proc::exe("whisper-cli");
     if let Ok(res) = app.path().resource_dir() {
         let dir = res.join("whisper");
-        let (cli, model) = (dir.join("whisper-cli"), dir.join("ggml-small.bin"));
+        let (cli, model) = (dir.join(&exe), dir.join("ggml-small.bin"));
         if cli.is_file() && model.is_file() {
             return (cli, model);
         }
     }
     let tools = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("tools");
-    (tools.join("whisper.cpp/build/bin/whisper-cli"), tools.join("models/ggml-small.bin"))
+    (tools.join("whisper.cpp/build/bin").join(&exe), tools.join("models/ggml-small.bin"))
 }
 
 #[derive(Serialize)]
@@ -61,7 +63,7 @@ fn run(app: AppHandle, path: &str, language: &str) -> Result<Vec<Segment>, Strin
     let wav = tmp.with_extension("wav");
 
     // 1) Extrai o áudio em 16 kHz mono (formato que o Whisper espera)
-    let ok = Command::new("ffmpeg")
+    let ok = command("ffmpeg")
         .args(["-v", "error", "-y", "-i", path, "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
         .arg(&wav)
         .status()
@@ -73,7 +75,7 @@ fn run(app: AppHandle, path: &str, language: &str) -> Result<Vec<Segment>, Strin
 
     // 2) Roda o Whisper com progresso no stderr
     let threads = std::thread::available_parallelism().map(|n| n.get().saturating_sub(2).max(1)).unwrap_or(4);
-    let mut child = Command::new(&cli)
+    let mut child = command(&cli)
         .arg("-m").arg(&model)
         .arg("-f").arg(&wav)
         .args(["-l", language, "-oj", "-ml", "42", "-sow", "-pp", "-t", &threads.to_string()])

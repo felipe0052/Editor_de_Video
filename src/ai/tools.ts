@@ -1,5 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { Clip, Project, TextStyle, TransitionType, uid } from "../model/types";
+import { Clip, ColorAdjust, Effects, IDENTITY, Keyframe, Project, TextStyle, Transform, TransitionType, uid } from "../model/types";
+import { LOOKS, TEMPLATES, applyLook, applyTemplate } from "../model/looks";
 
 /** Resultado de uma ferramenta: novo projeto + o que mostrar ao usuário. */
 export interface ToolOutcome {
@@ -10,7 +11,6 @@ export interface ToolOutcome {
   isError?: boolean;
 }
 
-const TRACKS = ["t-text", "t-v1", "t-a1", "t-sub"];
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({
   type: "object" as const,
@@ -43,7 +43,7 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
     description: "Remove o trecho [start, end) de uma trilha, cortando os clipes nas bordas. Se ripple=true, puxa para a esquerda tudo que vem depois nessa trilha (fecha o buraco).",
     input_schema: obj(
       {
-        track_id: { type: "string", enum: TRACKS },
+        track_id: { type: "string", description: "id da trilha (veja get_timeline)" },
         start: seconds("início do trecho"),
         end: seconds("fim do trecho"),
         ripple: { type: "boolean" },
@@ -77,8 +77,56 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
   },
   {
     name: "add_media_clip",
-    description: "Coloca uma mídia importada na timeline. Vídeo/imagem vão em t-v1, áudio em t-a1.",
-    input_schema: obj({ media_id: { type: "string" }, track_id: { type: "string", enum: ["t-v1", "t-a1"] }, start: seconds("início") }, ["media_id", "track_id", "start"]),
+    description:
+      "Coloca uma mídia importada na timeline. Vídeo/imagem vão numa trilha de vídeo (t-v1 é a principal; as outras ficam por cima, como camadas). Áudio vai numa trilha de áudio (t-a1…).",
+    input_schema: obj({ media_id: { type: "string" }, track_id: { type: "string", description: "id da trilha (veja get_timeline)" }, start: seconds("início") }, ["media_id", "track_id", "start"]),
+  },
+  {
+    name: "set_look",
+    description:
+      "Muda a cor/filtro de um clipe de vídeo/imagem. preset aplica um filtro pronto; os outros campos ajustam por cima (-100..100). Use para imitar o visual de uma referência.",
+    input_schema: obj(
+      {
+        clip_id: clipId,
+        preset: { type: "string", enum: LOOKS.map((l) => l.name) },
+        contrast: { type: "number" },
+        saturation: { type: "number", description: "-100 = preto e branco" },
+        temperature: { type: "number", description: "negativo = frio/azulado, positivo = quente" },
+        tint: { type: "number", description: "negativo = verde, positivo = magenta" },
+        vignette: { type: "number", description: "0..1" },
+        grain: { type: "number", description: "0..1" },
+        blur: { type: "number", description: "0..10" },
+      },
+      ["clip_id"],
+    ),
+  },
+  {
+    name: "apply_template",
+    description:
+      "Aplica um modelo pronto ao projeto inteiro (filtro, transições, fades e título na trilha principal). " +
+      TEMPLATES.map((t) => `${t.name}: ${t.description}`).join("; "),
+    input_schema: obj({ name: { type: "string", enum: TEMPLATES.map((t) => t.name) } }, ["name"]),
+  },
+  {
+    name: "set_transform",
+    description:
+      "Posição/zoom/giro/opacidade de um clipe de vídeo/imagem (picture-in-picture, zoom lento tipo Ken Burns, entradas animadas). x/y = deslocamento do centro em % do quadro (-100..100), scale 1 = tamanho normal, rotation em graus, opacity 0..1. Com keyframes anima ao longo do clipe (t = segundos desde o início do clipe). reset=true volta ao normal.",
+    input_schema: obj(
+      {
+        clip_id: clipId,
+        x: { type: "number" },
+        y: { type: "number" },
+        scale: { type: "number" },
+        rotation: { type: "number" },
+        opacity: { type: "number" },
+        keyframes: {
+          type: "array",
+          items: obj({ t: { type: "number" }, x: { type: "number" }, y: { type: "number" }, scale: { type: "number" }, rotation: { type: "number" }, opacity: { type: "number" } }, ["t"]),
+        },
+        reset: { type: "boolean" },
+      },
+      ["clip_id"],
+    ),
   },
   {
     name: "set_transition",
@@ -138,6 +186,12 @@ export function describeTimeline(p: Project) {
         fade_in: c.fadeIn,
         fade_out: c.fadeOut,
         style: c.style,
+        look: c.look,
+        color: c.color,
+        transform: c.transform,
+        keyframes: c.keyframes?.length,
+        effects: c.effects,
+        chroma: c.chroma ? true : undefined,
       })),
   });
 }
@@ -184,7 +238,7 @@ export function runTool(p: Project, name: string, raw: unknown): ToolOutcome {
 
     case "remove_range": {
       const { track_id, start, end, ripple } = a;
-      if (typeof track_id !== "string" || !TRACKS.includes(track_id) || !isNum(start) || !isNum(end) || end <= start)
+      if (typeof track_id !== "string" || !p.tracks.some((t) => t.id === track_id) || !isNum(start) || !isNum(end) || end <= start)
         return fail(p, "Parâmetros inválidos para remove_range.");
       const len = end - start;
       const clips: Clip[] = [];
@@ -252,9 +306,11 @@ export function runTool(p: Project, name: string, raw: unknown): ToolOutcome {
     case "add_media_clip": {
       const m = p.media.find((x) => x.id === a.media_id);
       if (!m) return fail(p, "Mídia não encontrada.");
-      if (!isNum(a.start) || (a.track_id !== "t-v1" && a.track_id !== "t-a1")) return fail(p, "Parâmetros inválidos.");
-      if ((m.kind === "audio") !== (a.track_id === "t-a1")) return fail(p, "Áudio vai em t-a1; vídeo/imagem em t-v1.");
-      const c: Clip = { id: uid(), trackId: a.track_id, mediaId: m.id, start: a.start, inPoint: 0, duration: m.duration, speed: 1, volume: 1, brightness: 0 };
+      const track = p.tracks.find((t) => t.id === a.track_id);
+      if (!isNum(a.start) || !track || track.kind === "text") return fail(p, "Parâmetros inválidos (use uma trilha de vídeo ou áudio).");
+      if (m.kind === "audio" && track.kind !== "audio") return fail(p, "Áudio vai numa trilha de áudio.");
+      if (m.kind === "image" && track.kind === "audio") return fail(p, "Imagem vai numa trilha de vídeo.");
+      const c: Clip = { id: uid(), trackId: track.id, mediaId: m.id, start: a.start, inPoint: 0, duration: m.duration, speed: 1, volume: 1, brightness: 0 };
       return {
         project: { ...p, clips: [...p.clips, c] },
         summary: `➕ Coloquei ${m.name} em ${r2(a.start)}s`,
@@ -318,5 +374,98 @@ export function runTool(p: Project, name: string, raw: unknown): ToolOutcome {
       };
     }
   }
-  return fail(p, `Ferramenta desconhecida: ${name}`);
+  return runLookTool(p, name, a, clip) ?? fail(p, `Ferramenta desconhecida: ${name}`);
+}
+
+/** Ferramentas dos recursos de cor, modelos e animação. */
+function runLookTool(p: Project, name: string, a: Record<string, unknown>, clip: Clip | undefined): ToolOutcome | null {
+  const visualClip = () => {
+    if (!clip) return "Clipe não encontrado. Use get_timeline.";
+    const tr = p.tracks.find((t) => t.id === clip.trackId);
+    const m = p.media.find((x) => x.id === clip.mediaId);
+    return tr?.kind === "video" && m && m.kind !== "audio" ? null : "Só funciona em clipes de vídeo/imagem.";
+  };
+  const update = (patch: Partial<Clip>) => ({ ...p, clips: p.clips.map((c) => (c.id === clip!.id ? { ...c, ...patch } : c)) });
+  const num = (v: unknown, lo: number, hi: number) => (isNum(v) ? Math.min(hi, Math.max(lo, v)) : undefined);
+
+  if (name === "set_look") {
+    const e = visualClip();
+    if (e) return fail(p, e);
+    let next: Clip = { ...clip! };
+    const parts: string[] = [];
+    const look = LOOKS.find((l) => l.name === a.preset);
+    if (look) {
+      next = { ...next, ...applyLook(next, look) };
+      parts.push(look.name);
+    }
+    const color: ColorAdjust = { ...next.color };
+    for (const k of ["contrast", "saturation", "temperature", "tint"] as const) {
+      const v = num(a[k], -100, 100);
+      if (v !== undefined) {
+        color[k] = v;
+        parts.push(`${k} ${v}`);
+      }
+    }
+    const fx: Effects = { ...next.effects };
+    for (const [k, hi] of [["vignette", 1], ["grain", 1], ["blur", 10]] as const) {
+      const v = num(a[k], 0, hi);
+      if (v !== undefined) {
+        fx[k] = v || undefined;
+        parts.push(`${k} ${v}`);
+      }
+    }
+    if (!parts.length) return fail(p, "Nada para mudar.");
+    const custom = parts.length > (look ? 1 : 0);
+    return {
+      project: update({ color, effects: fx, look: custom ? undefined : next.look }),
+      summary: `🎨 Cor: ${parts.join(", ")}`,
+      result: "ok",
+      focus: { clipId: clip!.id, time: clip!.start + Math.min(1, clip!.duration / 2) },
+    };
+  }
+
+  if (name === "apply_template") {
+    const tpl = TEMPLATES.find((t) => t.name === a.name);
+    if (!tpl) return fail(p, "Modelo não encontrado.");
+    return { project: applyTemplate(p, tpl), summary: `🪄 Apliquei o modelo ${tpl.name}`, result: "ok (veja get_timeline)", focus: { time: 0 } };
+  }
+
+  if (name === "set_transform") {
+    const e = visualClip();
+    if (e) return fail(p, e);
+    if (a.reset === true) return { project: update({ transform: undefined, keyframes: undefined }), summary: "📐 Posição resetada", result: "ok", focus: { clipId: clip!.id } };
+    const base: Transform = { ...IDENTITY, ...clip!.transform };
+    const read = (o: Record<string, unknown>, from: Transform): Transform => ({
+      x: num(o.x, -100, 100) ?? from.x,
+      y: num(o.y, -100, 100) ?? from.y,
+      scale: num(o.scale, 0.05, 5) ?? from.scale,
+      rotation: num(o.rotation, -360, 360) ?? from.rotation,
+      opacity: num(o.opacity, 0, 1) ?? from.opacity,
+    });
+    if (Array.isArray(a.keyframes) && a.keyframes.length) {
+      let prev = read(a, base);
+      const ks: Keyframe[] = [];
+      for (const raw of a.keyframes as Record<string, unknown>[]) {
+        if (!isNum(raw?.t)) continue;
+        prev = read(raw, prev);
+        ks.push({ ...prev, t: Math.min(clip!.duration, Math.max(0, raw.t)) });
+      }
+      if (!ks.length) return fail(p, "Keyframes sem tempo (t).");
+      ks.sort((x, y) => x.t - y.t);
+      return {
+        project: update({ keyframes: ks, transform: undefined }),
+        summary: `◆ Animei o clipe (${ks.length} keyframes)`,
+        result: "ok",
+        focus: { clipId: clip!.id, time: clip!.start + ks[0].t },
+      };
+    }
+    const tf = read(a, base);
+    return {
+      project: update({ transform: tf, keyframes: undefined }),
+      summary: `📐 Posição: x ${r2(tf.x)}%, y ${r2(tf.y)}%, zoom ${r2(tf.scale)}, giro ${r2(tf.rotation)}°, opacidade ${r2(tf.opacity)}`,
+      result: "ok",
+      focus: { clipId: clip!.id, time: clip!.start },
+    };
+  }
+  return null;
 }

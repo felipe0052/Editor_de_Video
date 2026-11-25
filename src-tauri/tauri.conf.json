@@ -44,10 +44,6 @@
     ],
     "category": "Video",
     "shortDescription": "Editor de vídeo pessoal com IA",
-    "resources": {
-      "../tools/whisper.cpp/build/bin/whisper-cli": "whisper/whisper-cli",
-      "../tools/models/ggml-small.bin": "whisper/ggml-small.bin"
-    },
     "linux": {
       "deb": {
         "depends": [

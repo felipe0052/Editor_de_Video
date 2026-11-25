@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
-import { Clip, Project, fmtTime } from "../model/types";
+import { useEffect, useRef, useState } from "react";
+import { Clip, Project, Track, fmtTime } from "../model/types";
+import { Mode, atLeast } from "../model/mode";
 
 interface Props {
   project: Project;
@@ -11,15 +12,30 @@ interface Props {
   onDropMedia: (mediaId: string, trackId: string, start: number) => void;
   onClipChange: (id: string, patch: Partial<Clip>) => void;
   aiFocusId?: string;
+  mode: Mode;
+  onTrackChange: (id: string, patch: Partial<Track>) => void;
+  onAddTrack: (kind: "video" | "audio") => void;
 }
 
 type Drag = { id: string; mode: "move" | "left" | "right"; x0: number; orig: Clip; patch: Partial<Clip> };
 const LABEL_W = 90;
 
-export function Timeline({ project, time, duration, selectedId, onSelect, onSeek, onDropMedia, onClipChange, aiFocusId }: Props) {
+export function Timeline({ project, time, duration, selectedId, onSelect, onSeek, onDropMedia, onClipChange, aiFocusId, mode, onTrackChange, onAddTrack }: Props) {
   const [pps, setPps] = useState(40); // pixels por segundo
   const [drag, setDrag] = useState<Drag | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+
+  // Mídia solta sobre uma trilha (arrastada da biblioteca com o mouse)
+  const dropRef = useRef<(e: Event) => void>(() => {});
+  dropRef.current = (e: Event) => {
+    const d = (e as CustomEvent<{ mediaId: string; trackId: string; clientX: number }>).detail;
+    if (d?.mediaId && d.trackId) onDropMedia(d.mediaId, d.trackId, snap(xToTime(d.clientX)));
+  };
+  useEffect(() => {
+    const h = (e: Event) => dropRef.current(e);
+    window.addEventListener("media-drop", h);
+    return () => window.removeEventListener("media-drop", h);
+  }, []);
 
   const xToTime = (clientX: number) => {
     const r = scroller.current!.getBoundingClientRect();
@@ -68,6 +84,12 @@ export function Timeline({ project, time, duration, selectedId, onSelect, onSeek
       <div className="tl-toolbar">
         <span>Zoom</span>
         <input type="range" min={5} max={200} value={pps} onChange={(e) => setPps(+e.target.value)} />
+        {atLeast(mode, "completo") && (
+          <>
+            <button className="mini" onClick={() => onAddTrack("video")} title="Nova camada de vídeo por cima das outras">+ Trilha de vídeo</button>
+            <button className="mini" onClick={() => onAddTrack("audio")} title="Nova trilha de áudio (música, narração…)">+ Trilha de áudio</button>
+          </>
+        )}
       </div>
       <div className="tl-scroll" ref={scroller}>
         <div style={{ width: width + LABEL_W, position: "relative" }}>
@@ -82,18 +104,27 @@ export function Timeline({ project, time, duration, selectedId, onSelect, onSeek
           </div>
           {project.tracks.map((tr) => (
             <div key={tr.id} className="track">
-              <div className="track-label">{tr.name}</div>
+              <div className="track-label">
+                <span>{tr.name}</span>
+                {atLeast(mode, "completo") && tr.kind !== "text" && (
+                  <span className="track-btns">
+                    {tr.kind === "video" && (
+                      <button className={`mini ${tr.hidden ? "on" : ""}`} title={tr.hidden ? "Mostrar trilha" : "Esconder trilha"} onClick={() => onTrackChange(tr.id, { hidden: !tr.hidden || undefined })}>
+                        {tr.hidden ? "◌" : "👁"}
+                      </button>
+                    )}
+                    <button className={`mini ${tr.mute ? "on mute" : ""}`} title="Mudo" onClick={() => onTrackChange(tr.id, { mute: !tr.mute || undefined })}>M</button>
+                    <button className={`mini ${tr.solo ? "on solo" : ""}`} title="Solo" onClick={() => onTrackChange(tr.id, { solo: !tr.solo || undefined })}>S</button>
+                  </span>
+                )}
+              </div>
               <div
-                className={`lane lane-${tr.kind}`}
+                className={`lane lane-${tr.kind} ${tr.hidden || tr.mute ? "lane-off" : ""}`}
                 onMouseDown={(e) => {
                   onSelect(undefined);
                   onSeek(xToTime(e.clientX));
                 }}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  const id = e.dataTransfer.getData("media-id");
-                  if (id) onDropMedia(id, tr.id, snap(xToTime(e.clientX)));
-                }}
+                data-track={tr.id}
               >
                 {project.clips
                   .filter((c) => c.trackId === tr.id)
@@ -112,6 +143,11 @@ export function Timeline({ project, time, duration, selectedId, onSelect, onSeek
                         {c.fadeIn ? <div className="fade-mark in" style={{ width: c.fadeIn * pps }} /> : null}
                         {c.fadeOut ? <div className="fade-mark out" style={{ width: c.fadeOut * pps }} /> : null}
                         <span>{c.text ?? m?.name}</span>
+                        {c.look && <em className="badge">{c.look}</em>}
+                        {c.chroma && <em className="badge" title="Tela verde">🟩</em>}
+                        {c.keyframes?.map((k, i) => (
+                          <i key={i} className="kf-dot" style={{ left: k.t * pps }} title={`Keyframe ${k.t.toFixed(2)}s`} />
+                        ))}
                         {c.speed !== 1 && <em>{c.speed}x</em>}
                         <div className="handle right" onMouseDown={(e) => startDrag(e, c0, "right")} />
                       </div>

@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "targets": ["nsis"],
+    "resources": {
+      "../tools/whisper.cpp/build/bin/": "whisper/",
+      "../tools/models/ggml-small.bin": "whisper/ggml-small.bin",
+      "../tools/yt-dlp.exe": "yt-dlp.exe"
+    }
+  }
+}

@@ -44,6 +44,14 @@ if [ ! -f "$TOOLS/models/ggml-small.bin" ]; then
   curl -L -o "$TOOLS/models/ggml-small.bin" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
 fi
 
+echo "==> yt-dlp (baixa os vídeos de referência do YouTube para a IA)"
+if [ ! -x "$TOOLS/yt-dlp" ]; then
+  curl -L -o "$TOOLS/yt-dlp" https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux
+  chmod +x "$TOOLS/yt-dlp"
+else
+  "$TOOLS/yt-dlp" -U || true
+fi
+
 echo "==> Dependências do app"
 npm install
 
