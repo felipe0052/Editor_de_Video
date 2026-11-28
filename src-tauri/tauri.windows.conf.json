@@ -4,7 +4,15 @@
     "resources": {
       "../tools/whisper.cpp/build/bin/": "whisper/",
       "../tools/models/ggml-small.bin": "whisper/ggml-small.bin",
+      "../tools/ffmpeg/": "ffmpeg/",
       "../tools/yt-dlp.exe": "yt-dlp.exe"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["PortugueseBR"],
+        "displayLanguageSelector": false
+      }
     }
   }
 }

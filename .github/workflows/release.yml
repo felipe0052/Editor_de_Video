@@ -1,5 +1,8 @@
-# Gera os executáveis (.AppImage e .deb) e publica na aba "Releases" do GitHub.
-# Dispara quando você envia uma tag de versão:  git tag v0.1.0 && git push origin v0.1.0
+# Gera os executáveis (Windows: instalador .exe; Linux: .AppImage e .deb) e publica na aba "Releases".
+# Dispara quando você envia uma tag de versão:  git tag v0.2.0 && git push origin v0.2.0
+#
+# Fluxo: cria o release como rascunho → Windows e Linux compilam em paralelo e anexam os arquivos
+# → publica o release quando os dois terminam (se um falhar, nada é publicado pela metade).
 name: Publicar executáveis
 
 on:
@@ -11,7 +14,111 @@ permissions:
   contents: write
 
 jobs:
+  criar-release:
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.r.outputs.result }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Criar release (rascunho)
+        id: r
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { version } = require("./package.json");
+            const tag = context.ref.startsWith("refs/tags/") ? context.ref.slice(10) : `v${version}`;
+            const body = [
+              "## Como baixar",
+              "",
+              "### Windows 10/11",
+              "Baixe o arquivo **`Editor de Video_x.y.z_x64-setup.exe`** e dê dois cliques.",
+              "O Windows pode mostrar \"O Windows protegeu o computador\" (o app não tem assinatura paga): clique em **Mais informações → Executar assim mesmo**.",
+              "FFmpeg, Whisper (legendas) e yt-dlp já vêm dentro do instalador.",
+              "",
+              "### Linux",
+              "**AppImage:** baixe o `.AppImage`, botão direito → Propriedades → permitir executar, e dê dois cliques. Precisa do FFmpeg: `sudo apt install ffmpeg`",
+              "**.deb (Ubuntu/Pop!_OS/Debian):** `sudo apt install ./Editor*.deb` (já instala o FFmpeg).",
+              "",
+              "### Assistente de IA",
+              "Na primeira vez, cole uma chave no painel **Assistente IA**: Google Gemini é grátis (aistudio.google.com); Claude é pago (console.anthropic.com).",
+              "Para usar vídeos de referência do YouTube, tenha o Node.js instalado (nodejs.org).",
+            ].join("\n");
+            const { data } = await github.rest.repos.createRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag_name: tag,
+              name: `Editor de Vídeo ${tag}`,
+              body,
+              draft: true,
+              prerelease: false,
+            });
+            return data.id;
+
+  windows:
+    needs: criar-release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Baixar ferramentas (Whisper, modelo, FFmpeg, yt-dlp)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $h = @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "editor-de-video-ci" }
+          New-Item -ItemType Directory -Force tools/models, tools/ffmpeg, tools/whisper.cpp/build/bin, dl | Out-Null
+
+          # Whisper: binário oficial para Windows (o release mais recente que tem o zip)
+          $rels = Invoke-RestMethod -Headers $h "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=15"
+          $w = $rels | ForEach-Object { $_.assets } | Where-Object { $_.name -eq "whisper-bin-x64.zip" } | Select-Object -First 1
+          if (-not $w) { throw "whisper-bin-x64.zip não encontrado" }
+          Invoke-WebRequest $w.browser_download_url -OutFile dl/whisper.zip
+          Expand-Archive dl/whisper.zip dl/whisper -Force
+          Copy-Item dl/whisper/Release/whisper-cli.exe, dl/whisper/Release/*.dll tools/whisper.cpp/build/bin/
+
+          Invoke-WebRequest "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin" -OutFile tools/models/ggml-small.bin
+
+          # FFmpeg: build "gpl-shared" estável do FFmpeg-Builds (ffmpeg + ffprobe + DLLs, ~100 MB)
+          $f = Invoke-RestMethod -Headers $h "https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/tags/latest"
+          $asset = $f.assets | Where-Object { $_.name -match '^ffmpeg-n(\d+)\.(\d+)-latest-win64-gpl-shared-[\d.]+\.zip$' } |
+            Sort-Object { [int]($_.name -replace '^ffmpeg-n(\d+)\.(\d+).*','$1') * 1000 + [int]($_.name -replace '^ffmpeg-n(\d+)\.(\d+).*','$2') } -Descending |
+            Select-Object -First 1
+          if (-not $asset) { throw "FFmpeg win64-gpl-shared não encontrado" }
+          Write-Host "FFmpeg: $($asset.name)"
+          Invoke-WebRequest $asset.browser_download_url -OutFile dl/ffmpeg.zip
+          Expand-Archive dl/ffmpeg.zip dl/ffmpeg -Force
+          $bin = Get-ChildItem dl/ffmpeg -Recurse -Directory -Filter bin | Select-Object -First 1
+          Copy-Item "$($bin.FullName)/ffmpeg.exe", "$($bin.FullName)/ffprobe.exe", "$($bin.FullName)/*.dll" tools/ffmpeg/
+          ./tools/ffmpeg/ffmpeg.exe -hide_banner -filters | Select-String "chromakey|lut3d|perspective|drawtext|loudnorm|afftdn|rgbashift"
+
+          Invoke-WebRequest "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile tools/yt-dlp.exe
+          Remove-Item dl -Recurse -Force
+          Get-ChildItem tools -Recurse -File | Select-Object FullName, Length
+
+      - run: npm ci
+
+      - name: Gerar instalador e anexar ao release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          releaseId: ${{ needs.criar-release.outputs.id }}
+
   linux:
+    needs: criar-release
     # Ubuntu 22.04: glibc mais antiga, então o executável roda em mais distribuições
     runs-on: ubuntu-22.04
     steps:
@@ -54,20 +161,24 @@ jobs:
 
       - run: npm ci
 
-      - name: Gerar e publicar
+      - name: Gerar pacotes e anexar ao release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
-          releaseName: "Editor de Vídeo ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}"
-          releaseBody: |
-            ## Como usar
-            **AppImage (mais fácil):** baixe o `.AppImage`, clique com o botão direito → Propriedades → permitir executar, e dê dois cliques.
-            Precisa do FFmpeg instalado: `sudo apt install ffmpeg`
+          releaseId: ${{ needs.criar-release.outputs.id }}
 
-            **.deb (Ubuntu/Pop!_OS/Debian):** `sudo apt install ./Editor*.deb` — já instala o FFmpeg junto.
-
-            Na primeira vez, cole uma chave no painel "Assistente IA": Google Gemini é grátis (aistudio.google.com); Claude é pago (console.anthropic.com).
-          releaseDraft: false
-          prerelease: false
+  publicar:
+    needs: [criar-release, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publicar o release
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: Number("${{ needs.criar-release.outputs.id }}"),
+              draft: false,
+            });

@@ -40,6 +40,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            use tauri::Manager;
+            if let Ok(dir) = app.path().resource_dir() {
+                proc::set_resource_dir(dir);
+            }
+            Ok(())
+        })
         .manage(export::ExportState::default())
         .invoke_handler(tauri::generate_handler![
             export::export_video,

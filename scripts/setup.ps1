@@ -34,9 +34,17 @@ Install-Pkg "yt-dlp.yt-dlp"
 Update-PathEnv
 rustup default stable
 
-# Cópia do yt-dlp em tools\ (vai junto no instalador do app)
-$yt = (Get-Command yt-dlp -ErrorAction Stop).Source
-Copy-Item (Get-Item $yt).FullName (Join-Path $Tools "yt-dlp.exe") -Force
+# Cópias do yt-dlp e do FFmpeg em tools\ (vão junto no instalador do app)
+function Copy-Tool($name, $dest) {
+  $cmd = (Get-Command $name -ErrorAction Stop).Source
+  $real = (Get-Item $cmd).Target  # o winget cria um atalho; pega o arquivo de verdade
+  if (-not $real) { $real = $cmd }
+  Copy-Item $real $dest -Force
+}
+Copy-Tool yt-dlp (Join-Path $Tools "yt-dlp.exe")
+New-Item -ItemType Directory -Force (Join-Path $Tools "ffmpeg") | Out-Null
+Copy-Tool ffmpeg (Join-Path $Tools "ffmpeg\ffmpeg.exe")
+Copy-Tool ffprobe (Join-Path $Tools "ffmpeg\ffprobe.exe")
 
 Write-Host "==> whisper.cpp (binário oficial para Windows)"
 $bin = Join-Path $Tools "whisper.cpp\build\bin"

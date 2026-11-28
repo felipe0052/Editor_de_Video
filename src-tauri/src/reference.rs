@@ -172,6 +172,11 @@ fn run(app: AppHandle, url: &str) -> Result<Reference, String> {
 
 /// Pasta do ffmpeg, quando dá para descobrir (o yt-dlp usa para juntar vídeo e áudio).
 fn which_ffmpeg() -> Option<PathBuf> {
+    // O que vem com o app (Windows) ou o do PATH
+    let p = crate::proc::tool_path("ffmpeg");
+    if p.is_file() {
+        return p.parent().map(|d| d.to_path_buf());
+    }
     let name = exe("ffmpeg");
     std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).find(|d| d.join(&name).is_file()))
 }
