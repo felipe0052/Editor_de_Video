@@ -110,7 +110,18 @@ Aprovada em 28/11 com condições. Ordem:
 8. `[Principal]` **Proxy:** cópia em 540p em cache para vídeos pesados. O preview usa o proxy e a exportação sempre o original. Critério: preview de 4K fluido (medido) e exportação idêntica com ou sem proxy.
 9. `[Principal]` **Erros claros:** traduzir os erros comuns do FFmpeg.
 10. `[Principal]` **Esconder a IA (pedido 6):** opção "Mostrar assistente de IA" no topo, salva no computador. Escondida, o painel some e a área de edição ocupa o espaço; nada da IA roda. Critério: some, volta e continua assim depois de reabrir o app.
-11. `[Principal]` **Atualização pelo app (pedido 7):** ver as opções e a pergunta na seção 8. Critério: com uma versão nova publicada, o app avisa e atualiza (ou baixa) a partir do botão.
+11. `[Principal]` **Atualização pelo app (pedido 7) — decidido A + C** (detalhes na seção 8):
+    - Atualizador oficial do Tauri (`tauri-plugin-updater` + `@tauri-apps/plugin-updater`, MIT OR Apache-2.0, aprovados). Para reabrir o app depois de atualizar, o Tauri usa também o plugin oficial `process` (mesma licença); **vou confirmar com o usuário antes de adicioná-lo**.
+    - Instaladores publicados num **repositório público separado**, só com os releases; o código continua privado. **Perguntar antes** de criar esse repositório, de publicar um release e de qualquer push.
+    - A chave **pública** de assinatura vai no `tauri.conf.json` (é pública por natureza). A **privada** nunca vai para nenhum repositório (ver seção 8).
+    - No app: ao abrir, e pelo botão "Procurar atualização", o app consulta `latest.json` no repositório público. Se houver versão nova, mostra as novidades e o botão "Atualizar". Nenhum token dentro do app.
+    - **Critério:** atualizar de uma versão antiga para a nova em cada formato:
+
+      | Formato | Atualização automática? | Como testo |
+      |---|---|---|
+      | Windows, instalador NSIS (.exe) | sim | aqui no PC: instalo a versão antiga, sirvo a nova por um servidor local de teste e atualizo; depois repito com o release real (após sua autorização) |
+      | Linux, AppImage | sim | não tenho Linux aqui → `TESTES_MANUAIS.md` |
+      | Linux, .deb | não (o Tauri não atualiza .deb) | o app avisa e abre a página de download; teste em `TESTES_MANUAIS.md` |
 12. `[otimizacao]` **Medir:** FPS do preview e renders/s com 1, 5 e 20 clipes; tempo de exportação com 1, 10 e 50 clipes. Melhorar só o que os números mostrarem, com antes e depois.
 
 **Critério de pronto da Fase 1 (além dos de cada tarefa):**
@@ -179,15 +190,35 @@ O recurso de "agent team" não está disponível aqui. Por isso, uso **subagente
 - OneDrive: o usuário vai mover a pasta. Eu não mexo no código até ele confirmar.
 - STATUS.md e PLAN.md: commit local no nome do usuário, sem push, antes da mudança de pasta.
 
-**Pergunta aberta: atualização pelo app (pedido 7)**
+**Respondidas em 28/11 (segunda rodada)**
 
-Todas as opções exigem que o app consiga baixar o release **sem login**. Hoje o repositório é **privado**, então o app instalado não consegue ver os releases. Colocar uma senha ou token dentro do app seria inseguro, porque qualquer pessoa conseguiria extraí-lo.
+- **Pedido 6 (esconder a IA):** tarefa 10 da Fase 1, como descrita.
+- **Pedido 7 (atualização): opção A + C.** Atualizador oficial do Tauri + repositório público só para os instaladores. Dependência do atualizador aprovada (MIT OR Apache-2.0); o plugin `process` (para reabrir o app) vai ser confirmado antes.
+- **Nenhum token dentro do app.**
+- **Perguntar antes** de criar repositório, publicar release ou fazer push. Isso vale para tudo, não só para o atualizador.
+- **Testar a atualização** de versão antiga para nova em cada formato (tabela da tarefa 11). O que não der para testar aqui vai para o `TESTES_MANUAIS.md`.
 
-| Opção | Como funciona | Dependência nova | Exige |
-|---|---|---|---|
-| A. Atualizador oficial do Tauri | O app avisa, baixa e instala sozinho, e reabre na versão nova (Windows e AppImage; o .deb só avisa) | `tauri-plugin-updater` + `@tauri-apps/plugin-updater` (MIT OR Apache-2.0) | Repositório público + chave de assinatura das atualizações (grátis, gerada uma vez; a privada fica só nos segredos do GitHub) |
-| B. Aviso simples, sem dependência | O app consulta os releases, mostra "Versão X disponível" e baixa o instalador; você clica para instalar | nenhuma | Repositório público |
-| C. Público só para os downloads | Igual a A ou B, mas os releases ficam num **segundo repositório público** só com os instaladores; o código continua privado | igual a A ou B | Criar esse repositório (grátis) |
+### Como as atualizações vão funcionar (A + C)
+
+1. O código fica no repositório privado `felipe0052/Editor_de_Video`, como hoje.
+2. É criado um repositório **público** só para downloads, sem código (nome sugerido: `Editor_de_Video-downloads`). **Só depois da sua autorização.**
+3. A cada tag `v*`, o GitHub Actions do repositório privado compila, **assina** os instaladores e publica o release no repositório público, junto com o `latest.json`.
+   - Para publicar lá, o Actions precisa de um token com permissão **só de escrita de releases nesse repositório público** (token "fine-grained"). Ele fica guardado como segredo do repositório privado, nunca no código nem no app.
+4. O app instalado lê `https://github.com/felipe0052/Editor_de_Video-downloads/releases/latest/download/latest.json`, que é público e não precisa de login. Ele confere a assinatura com a chave pública embutida e só instala se a assinatura bater.
+
+### Chave de assinatura: como guardar e fazer backup
+
+O Tauri só instala uma atualização assinada com a **chave privada** que corresponde à **chave pública** embutida no app. Por isso:
+
+- **Quem gera é você**, no seu PC, quando chegarmos na tarefa 11. Eu passo o comando (`npx tauri signer generate -w <caminho>`), e a chave privada não passa por esta conversa. O comando pede uma **senha**; use uma forte.
+- **Onde guardar o arquivo da chave:** fora de qualquer pasta de projeto e fora do OneDrive. Por exemplo `C:\Users\<você>\.chaves\editor-de-video.key`. O `.gitignore` também vai bloquear `*.key` por segurança.
+- **Segredos do GitHub:** você cola o conteúdo da chave em `TAURI_SIGNING_PRIVATE_KEY` e a senha em `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, em Settings → Secrets and variables → Actions do repositório privado. Lá ficam criptografados, e ninguém consegue ler de volta, nem você.
+- **Backup (faça os dois):**
+  1. No gerenciador de senhas (você tem o Proton Pass instalado): uma nota segura com o conteúdo da chave privada e a senha.
+  2. Uma cópia offline do arquivo `.key` num pendrive guardado em lugar seguro. A senha fica só no gerenciador, não junto do pendrive.
+- **Se perder a chave:** quem já instalou não recebe mais atualizações automáticas. Será preciso gerar outra chave e instalar a versão nova manualmente uma vez.
+- **Se a chave vazar:** gere uma nova, troque os segredos, publique uma versão com a chave pública nova e avise para reinstalarem. Mesmo vazada, só a chave não basta: a pessoa também precisaria publicar no seu repositório.
+- **A chave pública** (arquivo `.key.pub`) não é segredo: vai no `tauri.conf.json` e no git.
 
 ## 9. Mudança de pasta (sugestão, quem move é o usuário)
 
@@ -196,3 +227,21 @@ Todas as opções exigem que o app consiga baixar o release **sem login**. Hoje 
 - **Pode deixar de fora, para ir mais rápido:** `src-tauri\target` (7,2 GB, recriado no build) e `node_modules` (recriado com `npm install`).
 - **Antes de mover:** feche o editor, o VS Code e qualquer terminal aberto nessa pasta.
 - **Depois de mover:** abra esta conversa na pasta nova e me avise. Eu rodo `npm install`, o build e os testes, e mostro que tudo continua passando.
+
+## 10. Como retomar numa conversa nova
+
+Estado em 28/11/2026:
+
+- **Fase 0:** concluída. STATUS.md e PLAN.md commitados localmente (sem push).
+- **Fase 1:** aprovada, ainda não começou.
+- **Próximo passo:** o usuário copia o projeto para `C:\dev\Editor_de_Video`. Na pasta nova: `npm install`, `npx tsc --noEmit`, `npx vite build`, `cargo test --lib` e os testes ignorados E4 (`exporta_projeto`) e E5 (`sincroniza`) com `-- --ignored`. Mostrar os resultados **antes de alterar qualquer código**. Depois, a tarefa 0 em diante da Fase 1.
+- **Regras do usuário (resumo):**
+  - Mostrar prova de tudo.
+  - Um dono por arquivo.
+  - Preview = exportação.
+  - Edição não destrutiva.
+  - Undo/Redo e salvar/reabrir sempre.
+  - Perguntar antes de nova dependência, serviço pago, apagar arquivos, mudar a arquitetura, criar repositório, publicar release ou fazer push.
+  - Commits só no nome do usuário (e-mail `noreply` do GitHub), **sem** linha de coautoria.
+  - Esperar o OK ao fim de cada fase.
+- **Arquivos fora do git que importam:** `tools/` (FFmpeg, Whisper, modelo e yt-dlp; recriável com `scripts\setup.ps1`). Builds e dependências (`src-tauri/target`, `node_modules`, `dist`) são recriáveis.
