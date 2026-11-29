@@ -11,6 +11,8 @@
     "dialog:default",
     "core:event:default",
     "core:webview:default",
-    "core:window:allow-destroy"
+    "core:window:allow-destroy",
+    "updater:default",
+    "process:allow-restart"
   ]
 }

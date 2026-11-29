@@ -281,3 +281,5 @@ body.dragging-media, body.dragging-media * { cursor: grabbing !important; user-s
 .ctx-menu button { background: none; border: none; text-align: left; padding: 6px 10px; border-radius: 5px; color: inherit; font-size: 12px; cursor: pointer; }
 .ctx-menu button:hover { background: rgba(127,184,255,.18); }
 .ctx-menu button.danger:hover { background: rgba(255,90,90,.25); }
+.update-btn { background: #2e7d4f; border-color: #3fa26a; color: #fff; font-weight: 600; }
+.update-btn:disabled { opacity: .85; }

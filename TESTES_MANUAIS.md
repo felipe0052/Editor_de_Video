@@ -13,7 +13,7 @@ O que eu não consigo testar daqui (não controlo a janela do app real). Rode `n
 9. **Proxy:** importe um vídeo 4K → aparece "proxy…" e depois "proxy"; o preview fica fluido; a exportação sai em qualidade total.
 10. **Esconder IA:** botão "🤖 IA" esconde/mostra; reabra o app → continua como deixou.
 11. **Preview com muitos clipes:** com 20+ clipes, o play fica fluido? (minha medição foi inválida: o painel do navegador estava escondido).
-12. **Atualizador:** ainda não implementado (ver pendências no STATUS).
+12. **Atualizador:** testado por mim em 29/11 com um app de teste separado (0.2.90 → 0.2.91, chave de teste): o botão verde apareceu, baixou, instalou e reabriu na 0.2.91. Para você: com a 0.3.0 instalada, quando sair a próxima versão, o botão "⬆ Atualizar" aparece no topo.
 13. **Item 12 (menu do botão direito):** clique com o botão direito na timeline, no preview e nos painéis → não aparece menu nenhum. Aperte Ctrl+P, Ctrl+R e F5 → nada acontece (a janela não imprime nem recarrega). No campo de texto do pedido para a IA, o botão direito ainda mostra recortar/copiar/colar.
 14. **Linux:** AppImage e .deb abrem e exportam (não tenho Linux aqui).
 

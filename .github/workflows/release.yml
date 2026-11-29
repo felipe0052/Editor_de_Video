@@ -19,6 +19,14 @@ jobs:
     outputs:
       id: ${{ steps.r.outputs.result }}
     steps:
+      - name: Conferir a chave de assinatura das atualizações
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Falta o segredo TAURI_SIGNING_PRIVATE_KEY (Settings > Secrets and variables > Actions). Sem ele as atualizações automáticas não funcionam."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - name: Criar release (rascunho)
         id: r
@@ -38,6 +46,10 @@ jobs:
               "### Linux",
               "**AppImage:** baixe o `.AppImage`, botão direito → Propriedades → permitir executar, e dê dois cliques. Precisa do FFmpeg: `sudo apt install ffmpeg`",
               "**.deb (Ubuntu/Pop!_OS/Debian):** `sudo apt install ./Editor*.deb` (já instala o FFmpeg).",
+              "",
+              "### Atualização automática",
+              "A partir da 0.3.0, o editor avisa sozinho quando sair uma versão nova (botão verde **Atualizar** no topo). Quem tem a 0.2.0 precisa instalar a 0.3.0 uma vez pelo link acima.",
+              "No Linux a atualização automática funciona no **AppImage**; no .deb, baixe a versão nova aqui.",
               "",
               "### Assistente de IA",
               "Na primeira vez, cole uma chave no painel **Assistente IA**: Google Gemini é grátis (aistudio.google.com); Claude é pago (console.anthropic.com).",
@@ -127,6 +139,9 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Assina as atualizações (gera os .sig e o latest.json que o app consulta)
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.criar-release.outputs.id }}
 
@@ -179,6 +194,9 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Assina as atualizações (gera os .sig e o latest.json que o app consulta)
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.criar-release.outputs.id }}
 

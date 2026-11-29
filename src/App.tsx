@@ -23,6 +23,7 @@ import { NEW_TRACK, addMarker, addMarkers, deleteClips, detachAudio, detectBeats
 import type { ClipAction } from "./components/Timeline";
 import { Action, Keymap, actionFor, isTypingTarget, loadKeymap, saveKeymap } from "./model/shortcuts";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
+import { UpdateBanner } from "./components/UpdateBanner";
 
 export default function App() {
   const { project, commit, reset, undo, redo, updateClip, canUndo, canRedo } = useProject();
@@ -599,6 +600,14 @@ Quer recuperá-las?`,
           ))}
         </select>
         <div className="spacer" />
+        <UpdateBanner
+          beforeInstall={async () => {
+            // Não perde trabalho: com alterações não salvas, salva antes de fechar para atualizar
+            if (!dirtyRef.current) return true;
+            const salvar = await ask("Há alterações não salvas. Salvar antes de atualizar?", { title: "Atualizar", kind: "warning", okLabel: "Salvar e atualizar", cancelLabel: "Cancelar" });
+            return salvar ? saveFile() : false;
+          }}
+        />
         <button onClick={() => setDialog("templates")} title="Estilos prontos para o projeto inteiro">🪄 Modelos</button>
         <button className={showAi ? "on" : ""} aria-pressed={showAi} onClick={() => setShowAi(!showAi)} title={showAi ? "Esconder o assistente de IA" : "Mostrar o assistente de IA"}>
           🤖 IA

@@ -241,3 +241,12 @@ Verificação: 94 testes TS (7 arquivos) e 8 testes Rust passando; 4 testes Rust
 - Push e release: só com autorização.
 
 Verificação: 101 testes TS, 9 testes Rust, 4 testes Rust com FFmpeg real (análise, picos, animações, exportação completa), `npm run build` limpo.
+
+
+## Atualizador e versão 0.3.0 (29/11)
+
+- Plugins oficiais `tauri-plugin-updater` e `tauri-plugin-process` (MIT/Apache-2.0), aprovados pelo usuário ("faz tudo pendente").
+- O app consulta `releases/latest/download/latest.json` ao abrir e a cada 6 h; se houver versão nova, mostra o botão verde "⬆ Atualizar para X". Antes de instalar, oferece salvar o projeto. Só instala se a assinatura bater com a chave pública do `tauri.conf.json` (a chave privada do usuário fica em `%USERPROFILE%\.chaves`, fora do repositório).
+- **Prova (teste real de versão antiga para nova):** app de teste separado ("Editor Teste Atualizacao", chave de teste descartável, servidor local). 0.2.90 instalada → pediu `latest.json` → botão "Atualizar para 0.2.91" → baixou `novo-setup.exe` → instalou e reabriu → executável instalado com versão 0.2.91 → nova consulta sem botão. App de teste desinstalado depois.
+- O workflow assina com os segredos `TAURI_SIGNING_PRIVATE_KEY` e `..._PASSWORD` e para logo no começo se a chave faltar.
+- Quem tem a 0.2.0 não recebe o aviso (ela não tem o atualizador): precisa instalar a 0.3.0 uma vez. No Linux, só o AppImage se atualiza sozinho.
