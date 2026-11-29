@@ -250,6 +250,10 @@ export function AiPanel({ getProject, applyAi, restore, onFocus }: Props) {
         {keyError && <div className="ai-error">{keyError}</div>}
         <button className="primary" onClick={saveKey} disabled={checking}>{checking ? "Testando a chave…" : "Salvar chave"}</button>
         <small className="meta">A chave fica salva só neste computador.</small>
+        <small className="meta">
+          Privacidade: quando você usa o assistente, o seu pedido, um resumo do projeto e, se a IA pedir, a fala transcrita e quadros do vídeo
+          vão para {provider === "claude" ? "a Anthropic (Claude)" : "o Google (Gemini)"}. Nada é enviado sem você pedir. Para desligar, esconda a IA no botão 🤖 IA do topo.
+        </small>
       </aside>
     );
   }

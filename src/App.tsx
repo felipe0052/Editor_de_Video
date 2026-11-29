@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import "./App.css";
 import { useProject } from "./model/useProject";
-import { Clip, MediaItem, Project, Track, addTrack, emptyProject, projectDuration, switchAngle, uid, videoLayers } from "./model/types";
+import { Clip, FORMAT_PRESETS, MediaItem, Project, Track, addTrack, clipsUsingMedia, emptyProject, projectDuration, projectFormat, removeMedia, switchAngle, uid, videoLayers } from "./model/types";
 import { Mode, atLeast, loadMode, saveMode } from "./model/mode";
 import { applyTemplate } from "./model/looks";
 import { ModeSwitch, Welcome } from "./components/ModeSwitch";
 import { MixerDialog, MulticamDialog, MulticamStrip, TemplatesDialog } from "./components/Panels";
-import { loadProject, nameFromPath, saveProject } from "./model/file";
+import { AUTOSAVE_MS, autosavePathFor, loadProject, nameFromPath, saveProject, shouldOfferRecovery, writeAutosave } from "./model/file";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { ask, message, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { MediaLibrary } from "./components/MediaLibrary";
@@ -18,14 +19,50 @@ import { ToolOutcome } from "./ai/tools";
 import { ExportDialog } from "./components/ExportDialog";
 import { buildSubtitles, ensureTranscript } from "./ai/subtitles";
 import { listen } from "@tauri-apps/api/event";
+import { NEW_TRACK, addMarker, addMarkers, deleteClips, detachAudio, detectBeats, moveClips, moveMarker, nearestPeak, patchClips, pushOverlaps, removeMarker, splitClips, unlinkClips } from "./model/edit";
+import type { ClipAction } from "./components/Timeline";
+import { Action, Keymap, actionFor, isTypingTarget, loadKeymap, saveKeymap } from "./model/shortcuts";
+import { ShortcutsDialog } from "./components/ShortcutsDialog";
 
 export default function App() {
   const { project, commit, reset, undo, redo, updateClip, canUndo, canRedo } = useProject();
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [selectedId, setSelectedId] = useState<string>();
+  // Seleção na timeline: vários clipes; o último clicado é o que aparece nas Propriedades
+  const [selIds, setSelIds] = useState<string[]>([]);
+  const selectedIds = selIds.filter((id) => project.clips.some((c) => c.id === id));
+  const selectedId = selectedIds[selectedIds.length - 1];
+  const setSelectedId = (id?: string) => setSelIds(id ? [id] : []);
   const duration = projectDuration(project);
   const selected = project.clips.find((c) => c.id === selectedId);
+  const [keymap, setKeymapState] = useState<Keymap>(loadKeymap);
+  const setKeymap = (km: Keymap) => {
+    saveKeymap(km);
+    setKeymapState(km);
+  };
+  // Picos do áudio (forma de onda), por arquivo
+  const [peaks, setPeaks] = useState<Record<string, Uint8Array>>({});
+  const peaksAsked = useRef(new Set<string>());
+  const needPeaks = (path: string) => {
+    if (peaksAsked.current.has(path)) return;
+    peaksAsked.current.add(path);
+    invoke<number[]>("audio_peaks", { path })
+      .then((v) => setPeaks((s) => ({ ...s, [path]: Uint8Array.from(v) })))
+      .catch(() => {}); // sem onda: o clipe aparece sem o desenho
+  };
+  /** Picos do clipe (pede e espera, se ainda não tiver). */
+  async function peaksOf(c: Clip): Promise<Uint8Array | undefined> {
+    const m = projectRef.current.media.find((x) => x.id === c.mediaId);
+    if (!m) return undefined;
+    if (peaks[m.path]) return peaks[m.path];
+    try {
+      const v = Uint8Array.from(await invoke<number[]>("audio_peaks", { path: m.path }));
+      setPeaks((s) => ({ ...s, [m.path]: v }));
+      return v;
+    } catch {
+      return undefined;
+    }
+  }
   const [exporting, setExporting] = useState(false);
   const [aiFocus, setAiFocus] = useState<ToolOutcome["focus"]>();
   const [mode, setModeState] = useState<Mode | null>(loadMode);
@@ -33,7 +70,53 @@ export default function App() {
     saveMode(m);
     setModeState(m);
   };
-  const [dialog, setDialog] = useState<"templates" | "mixer" | "multicam" | null>(null);
+  // Mostrar/esconder o assistente de IA (salvo neste computador). Escondido, o painel nem é montado: nada da IA roda.
+  const [showAi, setShowAiState] = useState(() => {
+    try {
+      return localStorage.getItem("mostrar-ia") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const setShowAi = (v: boolean) => {
+    try {
+      localStorage.setItem("mostrar-ia", v ? "1" : "0");
+    } catch {
+      /* sem armazenamento: vale só nesta sessão */
+    }
+    setShowAiState(v);
+  };
+  const [dialog, setDialog] = useState<"templates" | "mixer" | "multicam" | "atalhos" | null>(null);
+  // ---- Proxy (versão leve de vídeos pesados, só para o preview) ----
+  const [proxies, setProxies] = useState<Record<string, string>>({});
+  const [proxyState, setProxyState] = useState<Record<string, "gerando" | "pronto">>({});
+  const proxyAsked = useRef(new Set<string>());
+  useEffect(() => {
+    for (const m of project.media) {
+      if (m.kind !== "video" || proxyAsked.current.has(m.path)) continue;
+      proxyAsked.current.add(m.path);
+      const t = setTimeout(() => setProxyState((s) => (s[m.path] ? s : { ...s, [m.path]: "gerando" })), 400); // só mostra se demorar
+      invoke<string | null>("make_proxy", { path: m.path })
+        .then((p) => {
+          clearTimeout(t);
+          if (p) {
+            setProxies((s) => ({ ...s, [m.path]: convertFileSrc(p) }));
+            setProxyState((s) => ({ ...s, [m.path]: "pronto" }));
+          } else setProxyState((s) => {
+            const { [m.path]: _x, ...rest } = s;
+            return rest;
+          });
+        })
+        .catch(() => {
+          clearTimeout(t);
+          setProxyState((s) => {
+            const { [m.path]: _x, ...rest } = s;
+            return rest;
+          }); // sem proxy: o preview usa o original
+        });
+    }
+  }, [project.media]);
+
   const changeTrack = (id: string, patch: Partial<Track>) =>
     commit((p) => ({ ...p, tracks: p.tracks.map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
 
@@ -86,9 +169,33 @@ export default function App() {
     return writeTo(path.toLowerCase().endsWith(".mev") ? path : path + ".mev");
   }
 
+  // ---- Salvamento automático (a cada 60 s, se houver mudança) ----
+  const autosaveDir = useRef("");
+  const lastAutosaved = useRef<Project | null>(null);
+  const filePathRef = useRef<string | null>(null);
+  filePathRef.current = filePath;
+  useEffect(() => {
+    const id = setInterval(async () => {
+      const p = projectRef.current;
+      if (!dirtyRef.current || p === lastAutosaved.current || !autosaveDir.current) return;
+      try {
+        await writeAutosave(autosavePathFor(filePathRef.current, autosaveDir.current), p);
+        lastAutosaved.current = p;
+      } catch {
+        /* sem espaço/permissão: tenta de novo no próximo ciclo */
+      }
+    }, AUTOSAVE_MS);
+    return () => clearInterval(id);
+  }, []);
+  const dropAutosave = (path: string | null) =>
+    autosaveDir.current ? invoke("remove_autosave", { path: autosavePathFor(path, autosaveDir.current) }).catch(() => {}) : Promise.resolve();
+
   async function writeTo(path: string) {
     try {
       await saveProject(path, project);
+      // Salvou de verdade: as cópias automáticas deste projeto (e a de "sem título") não servem mais
+      await dropAutosave(path);
+      if (!filePath) await dropAutosave(null);
       const name = nameFromPath(path);
       if (name === project.name) setSavedProject(project); // mantém o histórico de desfazer
       else {
@@ -141,7 +248,7 @@ export default function App() {
     remember(null);
   }
 
-  // Reabre o último projeto ao iniciar
+  // Reabre o último projeto ao iniciar e oferece recuperar o salvamento automático, se for mais novo
   useEffect(() => {
     let last: string | null = null;
     try {
@@ -149,7 +256,34 @@ export default function App() {
     } catch {
       /* ignora */
     }
-    if (last) openPath(last, true);
+    (async () => {
+      try {
+        autosaveDir.current = await invoke<string>("autosave_dir");
+      } catch {
+        autosaveDir.current = "";
+      }
+      if (last) await openPath(last, true);
+      if (!autosaveDir.current) return;
+      const auto = autosavePathFor(last, autosaveDir.current);
+      const [projMt, autoMt] = await invoke<(number | null)[]>("files_modified", { paths: [last ?? "", auto] }).catch(() => [null, null]);
+      if (!shouldOfferRecovery(last ? projMt : null, autoMt)) return;
+      const quando = autoMt ? new Date(autoMt).toLocaleString("pt-BR") : "";
+      const recuperar = await ask(
+        `Encontrei alterações que não foram salvas${last ? ` em "${nameFromPath(last)}"` : " num projeto sem título"} (salvas automaticamente em ${quando}).
+
+Quer recuperá-las?`,
+        { title: "Recuperar alterações", kind: "warning", okLabel: "Recuperar", cancelLabel: "Descartar a cópia" },
+      );
+      if (!recuperar) return void dropAutosave(last);
+      try {
+        const { project: p } = await loadProject(auto, true);
+        reset(p);
+        setSavedProject(emptyProject()); // fica marcado como "não salvo" até o usuário salvar
+        setFilePath(last);
+      } catch (e) {
+        await message(String(e instanceof Error ? e.message : e), { title: "Não consegui recuperar", kind: "error" });
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -225,21 +359,36 @@ export default function App() {
     setPlaying((p) => !p);
   };
 
-  function addMediaClip(mediaId: string, trackId: string, start: number) {
-    const m = project.media.find((x) => x.id === mediaId);
-    const track = project.tracks.find((t) => t.id === trackId);
-    if (!m || !track) return;
-    // Trilha errada? Leva para a certa (áudio → trilha de áudio; vídeo/imagem → trilha de vídeo).
-    // Vídeo numa trilha de áudio (só o som) é permitido a partir do modo Completo.
-    let target = track;
-    const firstAudio = project.tracks.find((t) => t.kind === "audio");
-    const mainVideo = videoLayers(project)[0];
-    if (m.kind === "audio" && track.kind !== "audio" && firstAudio) target = firstAudio;
-    else if (m.kind !== "audio" && (track.kind === "text" || (track.kind === "audio" && (m.kind === "image" || mode === "rapido"))) && mainVideo) target = mainVideo;
-    if ((m.kind === "audio") !== (target.kind === "audio") && !(m.kind === "video" && target.kind === "audio")) return;
-    const clip: Clip = { id: uid(), trackId: target.id, mediaId, start, inPoint: 0, duration: m.duration, speed: 1, volume: 1, brightness: 0 };
-    commit((p) => ({ ...p, clips: [...p.clips, clip] }));
-    setSelectedId(clip.id);
+  /**
+   * Põe mídias numa faixa a partir de `start`, uma depois da outra. `items` são arquivos recém-importados
+   * (soltos do computador direto na timeline): entram na biblioteca no mesmo passo de desfazer.
+   */
+  function addMediaClips(mediaIds: string[], trackId: string, start: number, items: MediaItem[] = []) {
+    const p = items.length ? { ...projectRef.current, media: [...projectRef.current.media, ...items] } : projectRef.current;
+    const track = p.tracks.find((t) => t.id === trackId);
+    if (!track) return;
+    const clips: Clip[] = [];
+    let at = start;
+    for (const mediaId of mediaIds) {
+      const m = p.media.find((x) => x.id === mediaId);
+      if (!m) continue;
+      // Trilha errada? Leva para a certa (áudio → trilha de áudio; vídeo/imagem → trilha de vídeo).
+      // Vídeo numa trilha de áudio (só o som) é permitido a partir do modo Completo.
+      let target = track;
+      const firstAudio = p.tracks.find((t) => t.kind === "audio");
+      const mainVideo = videoLayers(p)[0];
+      if (m.kind === "audio" && track.kind !== "audio" && firstAudio) target = firstAudio;
+      else if (m.kind !== "audio" && (track.kind === "text" || (track.kind === "audio" && (m.kind === "image" || mode === "rapido"))) && mainVideo) target = mainVideo;
+      if ((m.kind === "audio") !== (target.kind === "audio") && !(m.kind === "video" && target.kind === "audio")) continue;
+      clips.push({ id: uid(), trackId: target.id, mediaId, start: at, inPoint: 0, duration: m.duration, speed: 1, volume: 1, brightness: 0 });
+      at += m.duration;
+    }
+    if (!clips.length && !items.length) return;
+    // Caiu em cima de outro clipe: o outro é empurrado para depois
+    const next = pushOverlaps({ ...p, clips: [...p.clips, ...clips] }, clips.map((c) => c.id));
+    projectRef.current = next;
+    commit(() => next);
+    if (clips.length) setSelIds(clips.map((c) => c.id));
   }
 
   /** ＋ / duplo clique: põe a mídia no fim da trilha principal (ou da primeira de áudio). */
@@ -248,7 +397,7 @@ export default function App() {
     const track = m?.kind === "audio" ? project.tracks.find((t) => t.kind === "audio") : videoLayers(project)[0];
     if (!m || !track) return;
     const end = Math.max(0, ...project.clips.filter((c) => c.trackId === track.id).map((c) => c.start + c.duration));
-    addMediaClip(mediaId, track.id, end);
+    addMediaClips([mediaId], track.id, end);
     setTime(end);
   }
 
@@ -258,36 +407,161 @@ export default function App() {
     setSelectedId(clip.id);
   }
 
+  /** Divide no cursor os clipes selecionados (e os ligados a eles); sem seleção, o da trilha principal. */
   function splitAtPlayhead() {
     const main = videoLayers(project)[0]?.id;
-    const c = selected ?? project.clips.find((x) => x.trackId === main && time > x.start && time < x.start + x.duration);
-    if (!c || time <= c.start || time >= c.start + c.duration) return;
-    const left = time - c.start;
-    const right: Clip = { ...c, id: uid(), start: time, inPoint: c.inPoint + left * c.speed, duration: c.duration - left };
-    commit((p) => ({ ...p, clips: p.clips.flatMap((x) => (x.id === c.id ? [{ ...x, duration: left }, right] : [x])) }));
-    setSelectedId(right.id);
+    const under = project.clips.filter((c) => selectedIds.includes(c.id) && time > c.start && time < c.start + c.duration).map((c) => c.id);
+    const ids = under.length ? under : project.clips.filter((x) => x.trackId === main && time > x.start && time < x.start + x.duration).map((x) => x.id);
+    if (!ids.length) return;
+    const { project: next, rightIds } = splitClips(project, ids, time);
+    if (!rightIds.length) return;
+    commit(() => next);
+    setSelIds(rightIds);
   }
 
-  function deleteSelected() {
-    if (!selectedId) return;
-    commit((p) => ({ ...p, clips: p.clips.filter((c) => c.id !== selectedId) }));
-    setSelectedId(undefined);
+  /** Separa o áudio dos vídeos selecionados para uma faixa de áudio. */
+  function detachSelectedAudio(ids: string[] = selectedIds) {
+    let p = projectRef.current;
+    const made: string[] = [];
+    for (const id of ids) {
+      const r = detachAudio(p, id);
+      if (r.audioId) made.push(r.audioId);
+      p = r.project;
+    }
+    if (!made.length) return void message("Selecione um clipe de vídeo na timeline para separar o áudio dele.", { title: "Separar áudio", kind: "info" });
+    commit(() => p);
+    setSelIds(made);
   }
 
-  // Atalhos de teclado
+  /** Duplica os clipes selecionados logo depois do último deles. */
+  function duplicateSelected(ids: string[] = selectedIds) {
+    const sel = project.clips.filter((c) => ids.includes(c.id));
+    if (!sel.length) return;
+    const offset = Math.max(...sel.map((c) => c.start + c.duration)) - Math.min(...sel.map((c) => c.start));
+    const links = new Map<string, string>();
+    const linkFor = (l?: string) => {
+      if (!l || sel.filter((x) => x.linkId === l).length < 2) return undefined; // cópia sem o par: fica solta
+      if (!links.has(l)) links.set(l, uid());
+      return links.get(l);
+    };
+    const copies = sel.map((c) => ({ ...c, id: uid(), start: c.start + offset, linkId: linkFor(c.linkId) }));
+    commit((p) => pushOverlaps({ ...p, clips: [...p.clips, ...copies] }, copies.map((c) => c.id)));
+    setSelIds(copies.map((c) => c.id));
+  }
+
+  /** Marcadores nas batidas/picos fortes dos clipes de áudio selecionados. */
+  async function markBeats(sensitivity = 0.5, ids: string[] = selectedIds) {
+    const audioTracks = new Set(project.tracks.filter((t) => t.kind === "audio").map((t) => t.id));
+    const sel = project.clips.filter((c) => ids.includes(c.id) && audioTracks.has(c.trackId));
+    if (!sel.length) return void message("Selecione um clipe numa faixa de áudio (música ou áudio separado).", { title: "Marcar batidas", kind: "info" });
+    const times: number[] = [];
+    for (const c of sel) {
+      const pk = await peaksOf(c);
+      if (pk) times.push(...detectBeats(c, pk, sensitivity));
+    }
+    if (!times.length) return void message("Não encontrei picos fortes nesse áudio. Tente aumentar a sensibilidade.", { title: "Marcar batidas", kind: "info" });
+    commit((p) => addMarkers(p, times, "batida"));
+  }
+
+  /** Dois cliques num clipe de áudio: marcador no pico mais perto do clique. */
+  async function pickPeak(clipId: string, t: number) {
+    const c = project.clips.find((x) => x.id === clipId);
+    if (!c) return;
+    const pk = await peaksOf(c);
+    commit((p) => addMarker(p, pk ? nearestPeak(c, pk, t) : t, "pico"));
+  }
+
+  function jumpMarker(dir: 1 | -1) {
+    const ms = (project.markers ?? []).map((m) => m.t);
+    const t = dir > 0 ? ms.find((x) => x > time + 1e-3) : [...ms].reverse().find((x) => x < time - 1e-3);
+    if (t !== undefined) setTime(t);
+  }
+
+  /** Tira mídias da biblioteca. Se houver clipes usando, pergunta antes. Nunca apaga o arquivo do computador. */
+  async function removeMediaItems(ids: string[]) {
+    const p = projectRef.current;
+    const names = p.media.filter((m) => ids.includes(m.id)).map((m) => m.name);
+    const inUse = clipsUsingMedia(p, ids);
+    if (inUse.length) {
+      const ok = await ask(
+        `${inUse.length} clipe(s) da timeline usam ${names.length === 1 ? `"${names[0]}"` : `estes ${names.length} arquivos`}.
+
+` +
+          "Remover da biblioteca também remove esses clipes da timeline. O arquivo no computador NÃO é apagado, e Ctrl+Z desfaz.",
+        { title: "Remover da biblioteca", kind: "warning", okLabel: "Remover arquivo(s) e clipes", cancelLabel: "Cancelar" },
+      );
+      if (!ok) return;
+    }
+    commit((q) => removeMedia(q, ids));
+    if (selectedId && inUse.some((c) => c.id === selectedId)) setSelectedId(undefined);
+  }
+
+  function deleteSelected(ids: string[] = selectedIds) {
+    if (!ids.length) return;
+    commit((p) => deleteClips(p, ids));
+    setSelIds([]);
+  }
+
+  /** Menu do botão direito de um clipe. Vale para a seleção inteira se o clipe estiver nela. */
+  function clipMenu(action: ClipAction, clipId: string, t: number) {
+    const ids = selectedIds.includes(clipId) ? selectedIds : [clipId];
+    switch (action) {
+      case "seek":
+        return setTime(t);
+      case "split": {
+        const { project: next, rightIds } = splitClips(project, [clipId], t);
+        if (!rightIds.length) return;
+        commit(() => next);
+        return setSelIds(rightIds);
+      }
+      case "detach":
+        return detachSelectedAudio(ids);
+      case "unlink":
+        return commit((p) => unlinkClips(p, ids));
+      case "duplicate":
+        return duplicateSelected(ids);
+      case "delete":
+        return deleteSelected(ids);
+      case "peak":
+        return void pickPeak(clipId, t);
+      case "beats":
+        return void markBeats(0.5, [clipId]);
+      case "newTrack":
+        return commit((p) => moveClips(p, [clipId], 0, clipId, NEW_TRACK));
+      case "selectTrack": {
+        const tr = project.clips.find((c) => c.id === clipId)?.trackId;
+        return setSelIds(project.clips.filter((c) => c.trackId === tr).map((c) => c.id));
+      }
+    }
+  }
+
+  // Atalhos de teclado (configuráveis em ⌨ Atalhos)
+  const run: Record<Action, () => void> = {
+    play: togglePlay,
+    split: splitAtPlayhead,
+    delete: () => deleteSelected(),
+    undo,
+    redo,
+    save: () => void saveFile(),
+    saveAs: () => void saveAs(),
+    open: () => void openFile(),
+    newFile: () => void newFile(),
+    deselect: () => setSelIds([]),
+    selectAll: () => setSelIds(project.clips.map((c) => c.id)),
+    marker: () => commit((p) => addMarker(p, time)),
+    nextMarker: () => jumpMarker(1),
+    prevMarker: () => jumpMarker(-1),
+    detachAudio: () => detachSelectedAudio(),
+    duplicate: () => duplicateSelected(),
+  };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).matches("input, textarea")) return;
-      const k = e.key.toLowerCase();
-      if (e.ctrlKey && k === "s") { e.preventDefault(); if (e.shiftKey) saveAs(); else saveFile(); return; }
-      if (e.ctrlKey && k === "o") { e.preventDefault(); openFile(); return; }
-      if (e.ctrlKey && k === "n") { e.preventDefault(); newFile(); return; }
-      if (k === " ") { e.preventDefault(); togglePlay(); }
-      else if (e.ctrlKey && k === "z") { if (e.shiftKey) redo(); else undo(); }
-      else if (e.ctrlKey && k === "y") redo();
-      else if (k === "s") splitAtPlayhead();
-      else if (k === "delete" || k === "backspace") deleteSelected();
-      else if (project.multicam && mode === "pro" && /^[1-4]$/.test(k)) commit((p) => switchAngle(p, +k - 1, time));
+      if (dialog === "atalhos" || isTypingTarget(e.target)) return;
+      const a = actionFor(keymap, e);
+      if (a) {
+        e.preventDefault();
+        run[a]();
+      } else if (project.multicam && mode === "pro" && /^[1-4]$/.test(e.key) && !e.ctrlKey && !e.altKey) commit((p) => switchAngle(p, +e.key - 1, time));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -296,7 +570,7 @@ export default function App() {
   if (!mode) return <Welcome onPick={setMode} />;
 
   return (
-    <div className={`app mode-${mode}`}>
+    <div className={`app mode-${mode} ${showAi ? "" : "sem-ia"}`}>
       <header className="topbar">
         <strong>🎬 Editor</strong>
         <ModeSwitch mode={mode} onChange={setMode} />
@@ -308,25 +582,50 @@ export default function App() {
           {project.name}
           {dirty && <span className="dirty" title="Alterações não salvas"> •</span>}
         </span>
+        <select
+          className="format-select"
+          title="Formato do vídeo (o preview e a exportação usam esta proporção)"
+          value={FORMAT_PRESETS.findIndex((f) => f.width === projectFormat(project).width && f.height === projectFormat(project).height)}
+          onChange={(e) => {
+            const f = FORMAT_PRESETS[+e.target.value];
+            if (f) commit((p) => ({ ...p, format: { ...projectFormat(p), width: f.width, height: f.height } }));
+          }}
+        >
+          {FORMAT_PRESETS.findIndex((f) => f.width === projectFormat(project).width && f.height === projectFormat(project).height) < 0 && (
+            <option value={-1}>{projectFormat(project).width}×{projectFormat(project).height}</option>
+          )}
+          {FORMAT_PRESETS.map((f, i) => (
+            <option key={f.name} value={i}>{f.name}</option>
+          ))}
+        </select>
         <div className="spacer" />
         <button onClick={() => setDialog("templates")} title="Estilos prontos para o projeto inteiro">🪄 Modelos</button>
+        <button className={showAi ? "on" : ""} aria-pressed={showAi} onClick={() => setShowAi(!showAi)} title={showAi ? "Esconder o assistente de IA" : "Mostrar o assistente de IA"}>
+          🤖 IA
+        </button>
+        <button onClick={() => setDialog("atalhos")} title="Ver e mudar as teclas de atalho">⌨ Atalhos</button>
         {atLeast(mode, "pro") && <button onClick={() => setDialog("mixer")}>🎚 Mixer</button>}
         {atLeast(mode, "pro") && <button onClick={() => setDialog("multicam")}>🎥 Multicâmera</button>}
+        <div className="topbar-fixed">
         <button onClick={undo} disabled={!canUndo} title="Desfazer (Ctrl+Z)">↶</button>
         <button onClick={redo} disabled={!canRedo} title="Refazer (Ctrl+Y)">↷</button>
         <button onClick={splitAtPlayhead} title="Dividir no cursor (S)">✂</button>
-        <button onClick={deleteSelected} disabled={!selectedId} title="Excluir (Delete)">🗑</button>
+        <button onClick={() => deleteSelected()} disabled={!selectedIds.length} title="Excluir selecionados (Delete)">🗑</button>
         <button className="primary" onClick={() => { setPlaying(false); setExporting(true); }}>Exportar</button>
+        </div>
       </header>
       <main className="workspace">
         <MediaLibrary
           media={project.media}
+          proxyState={proxyState}
           onImport={(items: MediaItem[]) => commit((p) => ({ ...p, media: [...p.media, ...items] }))}
           onAddText={addText}
           onAdd={appendMedia}
+          onRemove={removeMediaItems}
         />
         <Preview
           project={project}
+          proxies={proxies}
           time={time}
           playing={playing}
           duration={duration}
@@ -353,23 +652,40 @@ export default function App() {
           onChange={(patch) => selectedId && updateClip(selectedId, patch)}
           onSubtitles={generateSubtitles}
           subProgress={subProgress}
+          onCommit={commit}
+          selectedIds={selectedIds}
+          onMultiVolume={(v) => commit((p) => patchClips(p, selectedIds.filter((id) => p.clips.find((c) => c.id === id)?.mediaId), { volume: v }))}
+          onDeleteSelected={() => deleteSelected()}
+          onDetachAudio={() => detachSelectedAudio()}
+          onUnlink={() => commit((p) => unlinkClips(p, selectedIds))}
+            onMarkBeats={(sens) => void markBeats(sens)}
         />
-        <AiPanel
-          getProject={() => projectRef.current}
-          applyAi={applyAi}
-          restore={(p) => commit(() => p)}
-          onFocus={showFocus}
-        />
+        {showAi && (
+          <AiPanel
+            getProject={() => projectRef.current}
+            applyAi={applyAi}
+            restore={(p) => commit(() => p)}
+            onFocus={showFocus}
+          />
+        )}
       </main>
       <Timeline
         project={project}
         time={time}
         duration={duration}
-        selectedId={selectedId}
-        onSelect={setSelectedId}
+        selectedIds={selectedIds}
+        onSelect={setSelIds}
         onSeek={(t) => setTime(t)}
-        onDropMedia={addMediaClip}
+        onDropMedia={addMediaClips}
         onClipChange={updateClip}
+        onMoveClips={(ids, dt, leadId, toTrack) => commit((p) => moveClips(p, ids, dt, leadId, toTrack))}
+        onMarkerAdd={(t) => commit((p) => addMarker(p, t))}
+        onMarkerMove={(id, t) => commit((p) => moveMarker(p, id, t))}
+        onMarkerRemove={(id) => commit((p) => removeMarker(p, id))}
+        onPickPeak={pickPeak}
+        peaks={peaks}
+        needPeaks={needPeaks}
+        onClipMenu={clipMenu}
         aiFocusId={aiFocus?.clipId}
         mode={mode}
         onTrackChange={changeTrack}
@@ -397,6 +713,7 @@ export default function App() {
           onClose={() => setDialog(null)}
         />
       )}
+      {dialog === "atalhos" && <ShortcutsDialog keymap={keymap} onChange={setKeymap} onClose={() => setDialog(null)} />}
       {exporting && <ExportDialog project={project} onClose={() => setExporting(false)} />}
     </div>
   );

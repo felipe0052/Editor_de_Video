@@ -1,0 +1,264 @@
+/*
+ * Operações de edição da timeline (Fase 2 e 3). Funções puras: recebem o projeto e devolvem outro,
+ * sem React, para dar para testar. Nenhuma delas mexe nos arquivos do computador.
+ */
+import { Clip, Marker, Project, Track, addTrack, uid } from "./types";
+
+const trackOf = (p: Project, id: string) => p.tracks.find((t) => t.id === id);
+
+/** O clipe pode ir para esta faixa? Vídeo↔vídeo, áudio↔áudio, texto↔texto (inclui Legendas). */
+export function canMoveToTrack(p: Project, clip: Clip, trackId: string): boolean {
+  const from = trackOf(p, clip.trackId);
+  const to = trackOf(p, trackId);
+  return !!from && !!to && from.kind === to.kind;
+}
+
+/** Ids mais os clipes ligados a eles (mesmo linkId). */
+export function withLinked(p: Project, ids: string[]): string[] {
+  const set = new Set(ids);
+  const links = new Set(p.clips.filter((c) => set.has(c.id) && c.linkId).map((c) => c.linkId));
+  if (links.size) for (const c of p.clips) if (c.linkId && links.has(c.linkId)) set.add(c.id);
+  return p.clips.filter((c) => set.has(c.id)).map((c) => c.id);
+}
+
+/**
+ * Move clipes no tempo (dt segundos) e, opcionalmente, de faixa.
+ * A troca de faixa vale para os clipes que estão na mesma faixa do clipe puxado (`leadId`) e só se
+ * a faixa de destino for compatível com todos eles. Nada vai para antes do zero.
+ * Os clipes ligados (vídeo + áudio separado) vão junto no tempo.
+ */
+export function moveClips(p: Project, ids: string[], dt: number, leadId?: string, toTrack?: string): Project {
+  const all = new Set(withLinked(p, ids));
+  const moving = p.clips.filter((c) => all.has(c.id));
+  if (!moving.length) return p;
+  const minStart = Math.min(...moving.map((c) => c.start));
+  const d = Math.max(-minStart, dt);
+  const lead = p.clips.find((c) => c.id === leadId);
+  const fromTrack = lead?.trackId;
+  // Faixa nova: cria uma do mesmo tipo do clipe puxado (vídeo por cima de todas; áudio depois das de áudio)
+  if (toTrack === NEW_TRACK) {
+    const kind = lead && trackOf(p, lead.trackId)?.kind;
+    if (kind !== "video" && kind !== "audio") return moveClips(p, ids, dt, leadId);
+    const q = addTrack(p, kind);
+    const created = q.tracks.find((t) => !p.tracks.some((o) => o.id === t.id))!;
+    return moveClips(q, ids, dt, leadId, created.id);
+  }
+  const shift = !!toTrack && !!fromTrack && toTrack !== fromTrack &&
+    moving.filter((c) => c.trackId === fromTrack && ids.includes(c.id)).every((c) => canMoveToTrack(p, c, toTrack));
+  if (Math.abs(d) < 1e-9 && !shift) return p;
+  const moved = {
+    ...p,
+    clips: p.clips.map((c) => {
+      if (!all.has(c.id)) return c;
+      const trackId = shift && c.trackId === fromTrack && ids.includes(c.id) ? toTrack! : c.trackId;
+      return { ...c, start: c.start + d, trackId };
+    }),
+  };
+  return pushOverlaps(moved, [...all]);
+}
+
+/** Destino especial do arrasto: cria uma faixa nova para o clipe. */
+export const NEW_TRACK = "__faixa_nova__";
+
+/**
+ * Tira sobreposições: os clipes `fixed` (os que acabaram de ser movidos ou colocados) ficam onde estão,
+ * e os outros clipes da mesma faixa que batem neles são empurrados para depois, em cascata.
+ * Um clipe que começava antes e foi coberto passa para o outro lado (troca de lugar).
+ * Clipes ligados a um empurrado (vídeo + áudio separado) vão junto.
+ */
+export function pushOverlaps(p: Project, fixed: string[]): Project {
+  const fixedSet = new Set(fixed);
+  const tracks = new Set(p.clips.filter((c) => fixedSet.has(c.id)).map((c) => c.trackId));
+  const shift = new Map<string, number>();
+  for (const trackId of tracks) {
+    const busy = p.clips.filter((c) => c.trackId === trackId && fixedSet.has(c.id)).map((c) => [c.start, c.start + c.duration] as [number, number]);
+    const others = p.clips.filter((c) => c.trackId === trackId && !fixedSet.has(c.id)).sort((a, b) => a.start - b.start);
+    for (const c of others) {
+      let start = c.start;
+      for (let guard = 0; guard < 1000; guard++) {
+        const hit = busy.find(([a, b]) => start < b - 1e-6 && start + c.duration > a + 1e-6);
+        if (!hit) break;
+        start = hit[1];
+      }
+      busy.push([start, start + c.duration]);
+      if (Math.abs(start - c.start) > 1e-9) shift.set(c.id, start - c.start);
+    }
+  }
+  if (!shift.size) return p;
+  // Os ligados aos empurrados andam o mesmo tanto
+  for (const c of p.clips) {
+    if (!shift.has(c.id) || !c.linkId) continue;
+    for (const o of p.clips) if (o.linkId === c.linkId && !shift.has(o.id) && !fixedSet.has(o.id)) shift.set(o.id, shift.get(c.id)!);
+  }
+  return { ...p, clips: p.clips.map((c) => (shift.has(c.id) ? { ...c, start: c.start + shift.get(c.id)! } : c)) };
+}
+
+export function deleteClips(p: Project, ids: string[]): Project {
+  const set = new Set(ids);
+  if (!p.clips.some((c) => set.has(c.id))) return p;
+  return { ...p, clips: p.clips.filter((c) => !set.has(c.id)) };
+}
+
+/** Mesmo ajuste em vários clipes (ex.: volume). */
+export function patchClips(p: Project, ids: string[], patch: Partial<Clip>): Project {
+  const set = new Set(ids);
+  return { ...p, clips: p.clips.map((c) => (set.has(c.id) ? { ...c, ...patch } : c)) };
+}
+
+/**
+ * Divide no tempo t os clipes indicados que passam por t (e os ligados a eles).
+ * As metades da direita de clipes ligados continuam ligadas entre si.
+ */
+export function splitClips(p: Project, ids: string[], t: number): { project: Project; rightIds: string[] } {
+  const set = new Set(withLinked(p, ids));
+  const newLink = new Map<string, string>();
+  const rightIds: string[] = [];
+  const clips = p.clips.flatMap((c) => {
+    if (!set.has(c.id) || t <= c.start + 1e-6 || t >= c.start + c.duration - 1e-6) return [c];
+    const left = t - c.start;
+    let linkId = c.linkId;
+    if (linkId) {
+      if (!newLink.has(linkId)) newLink.set(linkId, uid());
+      linkId = newLink.get(linkId);
+    }
+    const right: Clip = { ...c, id: uid(), start: t, inPoint: c.inPoint + left * c.speed, duration: c.duration - left, transition: undefined, fadeIn: undefined, keyframes: undefined, linkId };
+    rightIds.push(right.id);
+    return [{ ...c, duration: left, fadeOut: undefined }, right];
+  });
+  return rightIds.length ? { project: { ...p, clips }, rightIds } : { project: p, rightIds };
+}
+
+/** Existe espaço livre na faixa entre a e b (ignorando alguns clipes)? */
+export function isFree(p: Project, trackId: string, a: number, b: number, ignore: string[] = []): boolean {
+  return !p.clips.some((c) => c.trackId === trackId && !ignore.includes(c.id) && c.start < b - 1e-6 && c.start + c.duration > a + 1e-6);
+}
+
+/** Primeira faixa de áudio livre nesse intervalo; se não houver, cria uma nova. */
+function freeAudioTrack(p: Project, a: number, b: number): { project: Project; trackId: string } {
+  const free = p.tracks.find((t) => t.kind === "audio" && isFree(p, t.id, a, b));
+  if (free) return { project: p, trackId: free.id };
+  const n = p.tracks.filter((t) => t.kind === "audio").length + 1;
+  let id = `t-a${n}`;
+  while (p.tracks.some((t) => t.id === id)) id += "x";
+  const track: Track = { id, kind: "audio", name: `Áudio ${n}` };
+  const tracks = [...p.tracks];
+  tracks.splice(tracks.map((t) => t.kind).lastIndexOf("audio") + 1, 0, track);
+  return { project: { ...p, tracks }, trackId: id };
+}
+
+/**
+ * Separa o áudio de um clipe de vídeo: cria um clipe na faixa de áudio, sincronizado (mesmo início,
+ * ponto de entrada e velocidade), com o volume e os efeitos de som do vídeo. O clipe de vídeo fica mudo,
+ * então não há som duplicado. Os dois ficam ligados (andam juntos ao mover e dividir).
+ */
+export function detachAudio(p: Project, clipId: string): { project: Project; audioId?: string } {
+  const c = p.clips.find((x) => x.id === clipId);
+  const media = p.media.find((m) => m.id === c?.mediaId);
+  if (!c || media?.kind !== "video" || trackOf(p, c.trackId)?.kind !== "video") return { project: p };
+  const { project: q, trackId } = freeAudioTrack(p, c.start, c.start + c.duration);
+  const linkId = c.linkId ?? uid();
+  const audio: Clip = {
+    id: uid(), trackId, mediaId: c.mediaId, start: c.start, inPoint: c.inPoint, duration: c.duration, speed: c.speed,
+    volume: c.volume, brightness: 0, fadeIn: c.fadeIn, fadeOut: c.fadeOut, audioFx: c.audioFx, linkId,
+  };
+  const clips = q.clips.map((x) => (x.id === c.id ? { ...x, volume: 0, audioFx: undefined, linkId } : x));
+  return { project: { ...q, clips: [...clips, audio] }, audioId: audio.id };
+}
+
+/** Desfaz a ligação entre os clipes (passam a andar separados). */
+export function unlinkClips(p: Project, ids: string[]): Project {
+  const links = new Set(p.clips.filter((c) => ids.includes(c.id) && c.linkId).map((c) => c.linkId));
+  if (!links.size) return p;
+  return { ...p, clips: p.clips.map((c) => (c.linkId && links.has(c.linkId) ? { ...c, linkId: undefined } : c)) };
+}
+
+/** Clipes dentro de uma caixa de seleção: faixas indicadas e intervalo de tempo [a, b]. */
+export function clipsInBox(p: Project, trackIds: string[], a: number, b: number): string[] {
+  const [lo, hi] = a < b ? [a, b] : [b, a];
+  return p.clips.filter((c) => trackIds.includes(c.trackId) && c.start < hi && c.start + c.duration > lo).map((c) => c.id);
+}
+
+// ---------------- Marcadores ----------------
+
+const sortMarkers = (m: Marker[]) => [...m].sort((a, b) => a.t - b.t);
+
+/** Põe um marcador em t (se já houver um a menos de 0,05 s, não duplica). */
+export function addMarker(p: Project, t: number, label?: string): Project {
+  const m = p.markers ?? [];
+  if (m.some((x) => Math.abs(x.t - t) < 0.05)) return p;
+  return { ...p, markers: sortMarkers([...m, { id: uid(), t: Math.max(0, t), label }]) };
+}
+
+/** Vários marcadores de uma vez (ex.: picos detectados), sem duplicar. */
+export function addMarkers(p: Project, times: number[], label?: string): Project {
+  return times.reduce((q, t) => addMarker(q, t, label), p);
+}
+
+export function moveMarker(p: Project, id: string, t: number): Project {
+  if (!p.markers?.some((m) => m.id === id)) return p;
+  return { ...p, markers: sortMarkers(p.markers.map((m) => (m.id === id ? { ...m, t: Math.max(0, t) } : m))) };
+}
+
+export function removeMarker(p: Project, id: string): Project {
+  if (!p.markers?.some((m) => m.id === id)) return p;
+  const markers = p.markers.filter((m) => m.id !== id);
+  return { ...p, markers: markers.length ? markers : undefined };
+}
+
+// ---------------- Picos do áudio ----------------
+
+/** Valores de pico por segundo (igual ao Rust: peaks.rs). */
+export const PEAK_RATE = 100;
+
+/** Tempo da timeline → índice nos picos da mídia do clipe. */
+const peakIndex = (c: Clip, t: number) => Math.round((c.inPoint + (t - c.start) * c.speed) * PEAK_RATE);
+const peakTime = (c: Clip, i: number) => c.start + (i / PEAK_RATE - c.inPoint) / c.speed;
+
+/** O pico mais forte perto de t (±raio s), dentro do clipe. Usado para marcar um pico com o mouse. */
+export function nearestPeak(c: Clip, peaks: ArrayLike<number>, t: number, radius = 0.15): number {
+  const lo = Math.max(peakIndex(c, Math.max(c.start, t - radius)), 0);
+  const hi = Math.min(peakIndex(c, Math.min(c.start + c.duration, t + radius)), peaks.length - 1);
+  let best = -1, low = 255;
+  for (let i = lo; i <= hi; i++) {
+    if (best < 0 || peaks[i] > peaks[best]) best = i;
+    low = Math.min(low, peaks[i]);
+  }
+  // Sem pico de verdade por perto (tudo igual): fica onde clicou
+  return best < 0 || peaks[best] - low < 8 ? t : peakTime(c, best);
+}
+
+/**
+ * Picos (batidas) do áudio dentro do clipe, em tempo da timeline.
+ * Mede quanto o volume sobe em relação aos últimos ~0,15 s e fica com as subidas fortes,
+ * separadas por pelo menos `minGap` segundos. `sensitivity` 0..1 (mais alto = mais marcadores).
+ */
+export function detectBeats(c: Clip, peaks: ArrayLike<number>, sensitivity = 0.5, minGap = 0.25): number[] {
+  const a = Math.max(0, peakIndex(c, c.start));
+  const b = Math.min(peaks.length, peakIndex(c, c.start + c.duration));
+  if (b - a < 3) return [];
+  const W = 15;
+  const onset: number[] = [];
+  for (let i = a; i < b; i++) {
+    let sum = 0, n = 0;
+    for (let j = Math.max(0, i - W); j < i; j++) { sum += peaks[j]; n++; } // olha antes do corte também
+    onset.push(Math.max(0, peaks[i] - (n ? sum / n : 0)));
+  }
+  const mean = onset.reduce((s, v) => s + v, 0) / onset.length;
+  const sd = Math.sqrt(onset.reduce((s, v) => s + (v - mean) ** 2, 0) / onset.length);
+  const thr = mean + (2.5 - 2 * Math.max(0, Math.min(1, sensitivity))) * sd;
+  const gap = Math.round(minGap * PEAK_RATE * c.speed);
+  const picked: number[] = [];
+  for (let k = 0; k < onset.length; k++) {
+    const v = onset[k];
+    if (v <= thr || v < 8) continue; // 8/255: ignora ruído baixo
+    if (k > 0 && onset[k - 1] > v) continue;
+    if (k + 1 < onset.length && onset[k + 1] >= v) continue;
+    const last = picked[picked.length - 1];
+    if (last !== undefined && k - last < gap) {
+      if (v > onset[last]) picked[picked.length - 1] = k;
+      continue;
+    }
+    picked.push(k);
+  }
+  return picked.map((k) => peakTime(c, a + k));
+}

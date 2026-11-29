@@ -144,9 +144,23 @@ mod tests {
         assert!((off[1] + 2.5).abs() < 0.05, "offset {off:?}");
     }
     #[test]
-    #[ignore = "precisa do vídeo de teste gerado com ffmpeg"]
+    #[ignore = "precisa do FFmpeg instalado"]
     fn analisa_video_de_teste() {
-        let p = "/tmp/claude-1000/-home-miltonfelipeoliveiraalves--claude-spares-spare-r0AkZn/0091cb99-8ae7-482e-a1ab-7f4aee074ce8/scratchpad/cena.mp4".to_string();
+        // Vídeo de teste gerado aqui (funciona no Linux e no Windows): troca de cena em 3 s
+        // e silêncio de 1 s a 2,5 s
+        let f = std::env::temp_dir().join("editor_teste_cena.mp4");
+        let ok = crate::proc::command("ffmpeg")
+            .args(["-v", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "color=c=red:s=320x240:r=30:d=3", "-f", "lavfi", "-i", "color=c=blue:s=320x240:r=30:d=3"])
+            .args(["-f", "lavfi", "-i", "sine=f=440:d=1", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=1.5", "-f", "lavfi", "-i", "sine=f=440:d=3.5"])
+            .args(["-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a][3:a][4:a]concat=n=3:v=0:a=1[a]", "-map", "[v]", "-map", "[a]"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+            .arg(&f)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "não consegui gerar o vídeo de teste");
+        let p = f.to_string_lossy().into_owned();
         let sil = tauri::async_runtime::block_on(detect_silences(p.clone(), -35.0, 0.5, 6.0)).unwrap();
         let cenas = tauri::async_runtime::block_on(detect_scenes(p.clone(), 0.3)).unwrap();
         let fr = tauri::async_runtime::block_on(extract_frames(p, vec![1.0, 4.0], 256)).unwrap();

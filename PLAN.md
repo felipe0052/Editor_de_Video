@@ -94,27 +94,33 @@ Notação: `[dono] tarefa — depende de — critério de pronto`. Todo critéri
 
 ### Fase 1: base (Principal, com timeline)
 
-Aprovada em 28/11 com condições. Ordem:
+Aprovada em 28/11 com condições. Ordem (revisada em 28/11, segunda conversa): **preview vertical primeiro, depois os itens 5, 6 e 9 da lista nova**, depois o resto.
 
-0. `[usuário]` **Mudar a pasta para fora do OneDrive** (ver seção 9). `[Principal]` Em seguida: `npm install`, `tsc`, build, `cargo test` e E4/E5 na pasta nova. Só depois disso começa qualquer mudança de código.
+0. ✅ **Mudança de pasta.** Copiado para `C:\dev\Editor_de_Video` em 28/11. `npm ci`, tsc, vite build, cargo build, cargo test e E4/E5/E6 passaram na pasta nova. Exportação com mediana de 8,63 s contra 8,81 s na pasta antiga (4 rodadas alternadas: sem piora). A cópia do OneDrive **não deve ser alterada nem apagada**.
 1. `[Principal]` **Vitest** como dependência de desenvolvimento (MIT, aprovado). Script `npm test`.
-2. `[revisor]` **Testes do comportamento ATUAL, antes da divisão:**
+2. `[revisor]` **Testes do comportamento ATUAL**, antes de qualquer mudança:
    - `Properties`: renderiza (com `react-dom/server`, sem dependência extra) cada tipo de clipe (vídeo, imagem, áudio, texto, legenda) em cada modo e guarda o HTML como referência (snapshot).
-   - `export.rs`: guarda os argumentos do FFmpeg gerados por `build_args` para 6 projetos representativos (golden files) e o hash dos quadros do E4.
+   - `export.rs`: guarda os argumentos do FFmpeg gerados por `build_args` para projetos representativos (golden files).
    - Modelo: `transformAt`, `switchAngle`, `applyTemplate`, `applyLook`, `addTrack`, `trackMix`, ida e volta do `.mev` (`saveProject` → `loadProject` com o Tauri simulado) e Undo/Redo do `useProject`.
-3. `[Principal]` **Divisão sem mudar comportamento:** `Properties.tsx` vira `props/*` e `export.rs` vira `export/{mod,audio,video,text}.rs`. Critério: **todos os snapshots e golden files idênticos**, sem atualizar nenhuma referência.
-4. `[Principal]` **Formato do projeto e preview vertical (prioridade):** `Project.format = { width, height, fps }`. O preview usa a proporção do projeto, a exportação vem com ela marcada e o quadro a quadro usa o FPS. **Critério:** projeto vertical (1080×1920) com vídeo, título no topo, legenda embaixo e PiP. Captura do preview × quadro do MP4 exportado no mesmo tempo, redimensionados para o mesmo tamanho. Diferença de posição dos textos e do PiP ≤ 2% da altura, imagens lado a lado no relatório. O mesmo teste em 16:9 para provar que nada piorou.
-5. `[Principal]` **Undo por gesto:** um movimento de slider = um passo. Critério: teste.
-6. `[Principal]` **Salvamento automático:** a cada 60 s, quando houver mudança, grava `<nome>.mev.autosave` (ou na pasta do app, se o projeto nunca foi salvo). Ao abrir, oferece recuperar. Critério: matar o processo e reabrir recupera a versão.
-7. `[Principal]` **Exportação completa:** qualidade (Alta/Média/Leve = CRF 18/23/28), MP4 e WebM, cancelar apaga o arquivo parcial. Critério: teste Rust de cada formato + exportar pelo botão.
-8. `[Principal]` **Proxy:** cópia em 540p em cache para vídeos pesados. O preview usa o proxy e a exportação sempre o original. Critério: preview de 4K fluido (medido) e exportação idêntica com ou sem proxy.
-9. `[Principal]` **Erros claros:** traduzir os erros comuns do FFmpeg.
-10. `[Principal]` **Esconder a IA (pedido 6):** opção "Mostrar assistente de IA" no topo, salva no computador. Escondida, o painel some e a área de edição ocupa o espaço; nada da IA roda. Critério: some, volta e continua assim depois de reabrir o app.
-11. `[Principal]` **Atualização pelo app (pedido 7) — decidido A + C** (detalhes na seção 8):
+3. `[Principal]` **Formato do projeto e preview vertical (PRIORIDADE):** `Project.format = { width, height, fps }`. O preview usa a proporção do projeto, a exportação vem com ela marcada e o quadro a quadro usa o FPS. **Critério:** projeto vertical (1080×1920) com vídeo, título no topo, legenda embaixo e PiP. Captura do preview × quadro do MP4 exportado no mesmo tempo, redimensionados para o mesmo tamanho. Diferença de posição dos textos e do PiP ≤ 2% da altura, imagens lado a lado no relatório. O mesmo teste em 16:9 para provar que nada piorou.
+4. `[Principal]` **Item 5 — Propriedades somem ao clicar no clipe.** Reproduzir antes de corrigir. Verificar também a perda de seleção ao clicar na área vazia da faixa e o tamanho da janela. Se não reproduzir, pedir um vídeo da tela ao usuário.
+5. `[Principal]` **Item 6 — Tela preta ao ativar o chroma key.** Testar com e sem imagem na faixa de baixo, comparar preview e exportação e achar a causa. Se for só transparência (nada embaixo), deixar isso claro na interface.
+6. `[Principal]` **Item 9 — Remover arquivos da biblioteca** (um ou vários). Se estiverem em uso, avisar e pedir confirmação antes de remover os clipes também. Nunca apagar o arquivo do computador. O Undo restaura tudo.
+7. `[Principal]` **Divisão sem mudar comportamento:** `Properties.tsx` vira `props/*` e `export.rs` vira `export/{mod,audio,video,text}.rs`. Critério: **todos os snapshots e golden files idênticos**, sem atualizar nenhuma referência. Os itens 3–6 atualizam as referências de propósito *antes* da divisão; durante a divisão, nada muda.
+8. `[Principal]` **Undo por gesto:** um movimento de slider = um passo. Critério: teste.
+9. `[Principal]` **Salvamento automático:** a cada 60 s, quando houver mudança, grava `<nome>.mev.autosave` (ou na pasta do app, se o projeto nunca foi salvo). Ao abrir, oferece recuperar. Critério: matar o processo e reabrir recupera a versão.
+10. `[Principal]` **Exportação completa:** qualidade (Alta/Média/Leve = CRF 18/23/28), MP4 e WebM, cancelar apaga o arquivo parcial. Critério: teste Rust de cada formato + exportar pelo botão.
+11. `[Principal]` **Proxy:** cópia em 540p em cache para vídeos pesados. O preview usa o proxy e a exportação sempre o original. Critério: preview de 4K fluido (medido) e exportação idêntica com ou sem proxy.
+12. `[Principal]` **Erros claros:** traduzir os erros comuns do FFmpeg.
+13. `[Principal]` **Esconder a IA (pedido 6 da rodada anterior):** opção "Mostrar assistente de IA" no topo, salva no computador. Escondida, o painel some e a área de edição ocupa o espaço; nada da IA roda. Critério: some, volta e continua assim depois de reabrir o app.
+14. `[Principal]` **Item 7 — Antivírus (investigação, sem alterar a publicação).** Listar o que o instalador publicado inclui, se cada arquivo tem assinatura, de onde vem cada programa e como conferir a integridade (hashes). **Não concluir que é falso positivo sem o nome da detecção e o arquivo.** Não orientar ninguém a desativar o antivírus nem tentar burlar a detecção. Apresentar opções e custos de assinatura. **Perguntar antes de enviar arquivos a serviços externos** (VirusTotal, Microsoft etc.).
+15. `[Principal]` **Licenças:** levantar a licença do FFmpeg (build GPL), do Whisper, do modelo, do yt-dlp, do Tauri e das demais dependências distribuídas, e o que cada uma exige (aviso, texto da licença, oferta do código-fonte). **Não escolher uma licença para o projeto sem perguntar.**
+16. `[Principal]` **README:** adicionar o instalador do Windows à tabela de downloads.
+17. `[Principal]` **Atualização pelo app (pedido 7 da rodada anterior) — decidido: só a opção A** (corrigido em 28/11: o repositório é **público**, e continuará assim; não há segundo repositório). Detalhes na seção 8.
     - Atualizador oficial do Tauri (`tauri-plugin-updater` + `@tauri-apps/plugin-updater`, MIT OR Apache-2.0, aprovados). Para reabrir o app depois de atualizar, o Tauri usa também o plugin oficial `process` (mesma licença); **vou confirmar com o usuário antes de adicioná-lo**.
-    - Instaladores publicados num **repositório público separado**, só com os releases; o código continua privado. **Perguntar antes** de criar esse repositório, de publicar um release e de qualquer push.
-    - A chave **pública** de assinatura vai no `tauri.conf.json` (é pública por natureza). A **privada** nunca vai para nenhum repositório (ver seção 8).
-    - No app: ao abrir, e pelo botão "Procurar atualização", o app consulta `latest.json` no repositório público. Se houver versão nova, mostra as novidades e o botão "Atualizar". Nenhum token dentro do app.
+    - O app lê `https://github.com/felipe0052/Editor_de_Video/releases/latest/download/latest.json` (público, sem login). Nenhum token dentro do app.
+    - A chave **pública** de assinatura vai no `tauri.conf.json`. A **privada** nunca vai para o repositório nem para dentro do app (seção 8).
+    - **Perguntar antes** de qualquer push, tag ou release, mostrando o que será publicado.
     - **Critério:** atualizar de uma versão antiga para a nova em cada formato:
 
       | Formato | Atualização automática? | Como testo |
@@ -122,7 +128,7 @@ Aprovada em 28/11 com condições. Ordem:
       | Windows, instalador NSIS (.exe) | sim | aqui no PC: instalo a versão antiga, sirvo a nova por um servidor local de teste e atualizo; depois repito com o release real (após sua autorização) |
       | Linux, AppImage | sim | não tenho Linux aqui → `TESTES_MANUAIS.md` |
       | Linux, .deb | não (o Tauri não atualiza .deb) | o app avisa e abre a página de download; teste em `TESTES_MANUAIS.md` |
-12. `[otimizacao]` **Medir:** FPS do preview e renders/s com 1, 5 e 20 clipes; tempo de exportação com 1, 10 e 50 clipes. Melhorar só o que os números mostrarem, com antes e depois.
+18. `[otimizacao]` **Medir:** FPS do preview e renders/s com 1, 5 e 20 clipes; tempo de exportação com 1, 10 e 50 clipes. Melhorar só o que os números mostrarem, com antes e depois.
 
 **Critério de pronto da Fase 1 (além dos de cada tarefa):**
 - Salvar e reabrir **no app real** preservando tudo.
@@ -136,8 +142,11 @@ Aprovada em 28/11 com condições. Ordem:
 
 Só começa depois da Fase 1 aprovada. Todas as operações ficam em `model/edit.ts`, como funções puras com teste.
 
-10. Mover clipes entre faixas do mesmo tipo (arrastar na vertical).
-11. Seleção múltipla (Ctrl/Shift+clique e retângulo), com mover, apagar e dividir em grupo.
+10. **(item 2)** Arrastar vídeo, áudio e texto entre faixas compatíveis (vídeo↔vídeo, áudio↔áudio, texto↔texto/legenda).
+11. **(item 4)** Seleção múltipla na timeline (Ctrl, Shift e caixa de seleção) para mover, apagar, duplicar e ajustar o volume juntos; seleção de vários arquivos na biblioteca.
+11b. **(item 8)** Arrastar arquivos do computador direto para a timeline, na faixa e no tempo onde forem soltos, importando também para a biblioteca; vale para vários arquivos.
+11c. **(item 10)** Tela para personalizar atalhos: aviso de conflito, restaurar padrão, configuração salva ao reabrir. Atalhos não disparam enquanto se digita (já é assim para `input`/`textarea`; estender a `select` e campos editáveis).
+11d. **(item 12) — ✅ antecipado para a Fase 1 com aprovação do usuário (28/11).** Tirar o "botão de imprimir". **Confirmado pelo usuário (print, 28/11):** é o menu padrão do WebView2 no botão direito (Voltar, Atualizar, Salvar como, Imprimir, Mais ferramentas). Proposta: desligar esse menu no app inteiro (nos campos de texto continua o menu de copiar/colar) e bloquear Ctrl+P, Ctrl+R e F5, que recarregam ou imprimem a janela e podem perder alterações não salvas. Critério: botão direito na timeline, no preview e nos painéis não mostra o menu; Ctrl+P/Ctrl+R/F5 não fazem nada; copiar/colar em campos de texto continua funcionando.
 12. Agrupar e desagrupar. *Pede ao Principal o campo `Clip.groupId`.*
 13. Duplicar (Ctrl+D), colocando a cópia logo depois do original.
 14. Marcadores de tempo (M), com navegação e salvos no projeto. *Pede `Project.markers`.*
@@ -149,7 +158,8 @@ Só começa depois da Fase 1 aprovada. Todas as operações ficam em `model/edit
 Só começa quando a base e a timeline estiverem testadas.
 
 **audio**
-17. Botão "Separar áudio": cria o clipe na trilha de áudio, já sincronizado, e silencia o vídeo.
+17. **(item 1)** Separar o áudio do vídeo em outra faixa: cria o clipe na trilha de áudio já sincronizado (mesmo `start`, `inPoint`, `speed`) e silencia o clipe de vídeo, então não há som duplicado. O arquivo original não é alterado. Os dois clipes continuam alinhados ao dividir ou mover (ligação opcional `Clip.linkId`, pedida ao Principal).
+17b. **(item 3)** Forma de onda do áudio na timeline (picos calculados pelo FFmpeg em cache) e marcadores de batida: marcar um pico à mão ou automaticamente, mover e apagar, com os clipes encaixando no marcador (snap). *Depende dos marcadores de tempo (Fase 2, tarefa 14).*
 18. Ajuste de defasagem A/V por clipe (±ms).
 19. Redução de ruído também no preview: gerar o áudio tratado em cache pelo FFmpeg e tocar esse arquivo, para ficar idêntico à exportação.
 20. Keyframes de volume (automação), no preview e na exportação.
@@ -160,6 +170,26 @@ Só começa quando a base e a timeline estiverem testadas.
 23. Máscaras: retângulo, elipse, com suavização e inversão (preview com CSS `mask`; exportação com máscara gerada e `alphamerge`).
 24. Efeitos de iluminação: brilho/glow, light leak e flare.
 25. Textos: escolher a fonte (fontes do sistema), animações de entrada e saída separadas (+4 tipos), galeria de modelos de título, legendas manuais na trilha Legendas e importar/exportar .srt.
+26. **(item 11)** Animações de legenda: surgir, deslizar, pop, máquina de escrever e destaque palavra por palavra, iguais no preview e na exportação.
+    - **Exige o tempo de cada palavra:** o Whisper já sabe fornecer (saída JSON completa com tokens e tempos), mas hoje o app só guarda frases. Precisa de um campo novo nas legendas (`words: {start, end, text}[]`, pedido ao Principal).
+    - **Exige mudar a exportação:** "máquina de escrever" e "destaque palavra por palavra" não cabem num `drawtext` por legenda. Opções: (a) um `drawtext` por palavra, simples mas com muitos filtros em vídeos longos; (b) gerar um arquivo de legenda ASS e renderizar com `libass` (já incluído no FFmpeg distribuído), mais eficiente, mas o preview teria de imitar o ASS. A escolha será apresentada antes de implementar.
+
+### Onde ficou cada item da lista de 28/11 (1–12)
+
+| Item | Fase | Tarefa | Por quê |
+|---|---|---|---|
+| 1. Separar áudio do vídeo | 3 (audio) | 17 | precisa das trilhas e da seleção da Fase 2 |
+| 2. Arrastar entre faixas compatíveis | 2 (timeline) | 10 | edição de timeline |
+| 3. Forma de onda + marcadores de batida | 3 (audio) | 17b | depende dos marcadores (Fase 2, 14) |
+| 4. Seleção múltipla (timeline e biblioteca) | 2 (timeline) | 11 | edição de timeline |
+| 5. Propriedades somem | **1** | 4 | bug, aprovado para a Fase 1 |
+| 6. Tela preta no chroma key | **1** | 5 | bug, aprovado para a Fase 1 |
+| 7. Antivírus | **1 (só investigação)** | 14 | não altera a publicação |
+| 8. Arrastar do computador direto para a timeline | 2 (timeline) | 11b | junto com o arrastar entre faixas |
+| 9. Remover da biblioteca | **1** | 6 | aprovado para a Fase 1 |
+| 10. Tela de atalhos | 2 (timeline) | 11c | atalhos são da timeline/edição |
+| 11. Animações de legenda | 3 (visual) | 26 | exige tempo por palavra e mudança na exportação |
+| 12. Tirar o botão de imprimir | 2 (timeline) | 11d | trivial; posso antecipar para a Fase 1 se você aprovar (falta confirmar qual botão) |
 
 ### Fase 4: recursos avançados (decidir antes)
 
@@ -192,27 +222,30 @@ O recurso de "agent team" não está disponível aqui. Por isso, uso **subagente
 
 **Respondidas em 28/11 (segunda rodada)**
 
-- **Pedido 6 (esconder a IA):** tarefa 10 da Fase 1, como descrita.
-- **Pedido 7 (atualização): opção A + C.** Atualizador oficial do Tauri + repositório público só para os instaladores. Dependência do atualizador aprovada (MIT OR Apache-2.0); o plugin `process` (para reabrir o app) vai ser confirmado antes.
+- **Pedido 6 (esconder a IA):** tarefa 13 da Fase 1, como descrita.
+- ~~Pedido 7: opção A + C~~ — **substituído em 28/11 (segunda conversa) por: só a opção A.** O repositório `felipe0052/Editor_de_Video` é **público** (conferido pela API do GitHub: `"visibility": "public"`) e vai continuar assim. Não haverá segundo repositório. (A afirmação anterior de que ele era privado estava errada; veio de uma consulta à API de Actions que tinha retornado 404.)
 - **Nenhum token dentro do app.**
-- **Perguntar antes** de criar repositório, publicar release ou fazer push. Isso vale para tudo, não só para o atualizador.
-- **Testar a atualização** de versão antiga para nova em cada formato (tabela da tarefa 11). O que não der para testar aqui vai para o `TESTES_MANUAIS.md`.
+- **Sem autorização do usuário, não fazer:** push, criar ou enviar tags, publicar releases, criar repositórios. **Antes de um push, mostrar o que será publicado** (lista de commits e arquivos).
+- **Testar a atualização** de versão antiga para nova em cada formato (tabela da tarefa 17). O que não der para testar aqui vai para o `TESTES_MANUAIS.md`.
+- **Instalador do Windows na tabela de downloads do README** (tarefa 16).
+- **Licenças:** levantar as licenças do FFmpeg e das outras ferramentas distribuídas (tarefa 15). **Não escolher uma licença para o projeto sem perguntar.**
+- **Pasta de trabalho:** só `C:\dev\Editor_de_Video`. A cópia do OneDrive não deve ser alterada nem apagada.
+- `PROMPT_AGENTES_EDITOR.md`: não existe nesta pasta (avisado ao usuário em 28/11). As instruções da equipe de agentes estão registradas nas seções 4, 6, 7 e 10.
 
-### Como as atualizações vão funcionar (A + C)
+### Como as atualizações vão funcionar (opção A)
 
-1. O código fica no repositório privado `felipe0052/Editor_de_Video`, como hoje.
-2. É criado um repositório **público** só para downloads, sem código (nome sugerido: `Editor_de_Video-downloads`). **Só depois da sua autorização.**
-3. A cada tag `v*`, o GitHub Actions do repositório privado compila, **assina** os instaladores e publica o release no repositório público, junto com o `latest.json`.
-   - Para publicar lá, o Actions precisa de um token com permissão **só de escrita de releases nesse repositório público** (token "fine-grained"). Ele fica guardado como segredo do repositório privado, nunca no código nem no app.
-4. O app instalado lê `https://github.com/felipe0052/Editor_de_Video-downloads/releases/latest/download/latest.json`, que é público e não precisa de login. Ele confere a assinatura com a chave pública embutida e só instala se a assinatura bater.
+1. Código e releases ficam no mesmo repositório público `felipe0052/Editor_de_Video`.
+2. A cada tag `v*` (criada só com autorização), o GitHub Actions compila, **assina as atualizações** com a chave privada (lida dos segredos do GitHub) e publica os instaladores e o `latest.json` no release.
+3. O app instalado lê `https://github.com/felipe0052/Editor_de_Video/releases/latest/download/latest.json` (público, sem login), confere a assinatura com a chave pública embutida e só instala se ela bater.
+4. Observação: a assinatura do Tauri garante que a atualização veio de você. **Não** é a assinatura de código do Windows (Authenticode), que é o que antivírus e SmartScreen olham. Isso é tratado no item 7.
 
 ### Chave de assinatura: como guardar e fazer backup
 
 O Tauri só instala uma atualização assinada com a **chave privada** que corresponde à **chave pública** embutida no app. Por isso:
 
-- **Quem gera é você**, no seu PC, quando chegarmos na tarefa 11. Eu passo o comando (`npx tauri signer generate -w <caminho>`), e a chave privada não passa por esta conversa. O comando pede uma **senha**; use uma forte.
-- **Onde guardar o arquivo da chave:** fora de qualquer pasta de projeto e fora do OneDrive. Por exemplo `C:\Users\<você>\.chaves\editor-de-video.key`. O `.gitignore` também vai bloquear `*.key` por segurança.
-- **Segredos do GitHub:** você cola o conteúdo da chave em `TAURI_SIGNING_PRIVATE_KEY` e a senha em `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, em Settings → Secrets and variables → Actions do repositório privado. Lá ficam criptografados, e ninguém consegue ler de volta, nem você.
+- **Quem gera é você**, no seu PC, quando chegarmos na tarefa 17. Eu passo o comando (`npx tauri signer generate -w <caminho>`), e a chave privada não passa por esta conversa. O comando pede uma **senha**; use uma forte.
+- **Onde guardar o arquivo da chave:** fora de qualquer pasta de projeto e fora do OneDrive. Por exemplo `C:\Users\<você>\.chaves\editor-de-video.key`. O `.gitignore` também vai bloquear `*.key` por segurança. A chave privada **nunca** vai para o repositório nem para dentro do app (o app só leva a chave pública).
+- **Segredos do GitHub:** você cola o conteúdo da chave em `TAURI_SIGNING_PRIVATE_KEY` e a senha em `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, em Settings → Secrets and variables → Actions do repositório. Mesmo com o repositório público, os segredos ficam criptografados: ninguém consegue ler de volta, nem você, e eles não aparecem nos logs nem em forks.
 - **Backup (faça os dois):**
   1. No gerenciador de senhas (você tem o Proton Pass instalado): uma nota segura com o conteúdo da chave privada e a senha.
   2. Uma cópia offline do arquivo `.key` num pendrive guardado em lugar seguro. A senha fica só no gerenciador, não junto do pendrive.
@@ -233,8 +266,10 @@ O Tauri só instala uma atualização assinada com a **chave privada** que corre
 Estado em 28/11/2026:
 
 - **Fase 0:** concluída. STATUS.md e PLAN.md commitados localmente (sem push).
-- **Fase 1:** aprovada, ainda não começou.
-- **Próximo passo:** o usuário copia o projeto para `C:\dev\Editor_de_Video`. Na pasta nova: `npm install`, `npx tsc --noEmit`, `npx vite build`, `cargo test --lib` e os testes ignorados E4 (`exporta_projeto`) e E5 (`sincroniza`) com `-- --ignored`. Mostrar os resultados **antes de alterar qualquer código**. Depois, a tarefa 0 em diante da Fase 1.
+- **Pasta:** `C:\dev\Editor_de_Video` (copiada e validada em 28/11). Não mexer na cópia do OneDrive.
+- **Fase 1:** concluída, exceto a tarefa 17 (atualizador: espera a chave de assinatura do usuário e a aprovação do plugin `process`) e a medição do preview com muitos clipes. **Aguardando o OK do usuário** e o resultado do `TESTES_MANUAIS.md` antes da Fase 2. Detalhes e provas no STATUS.md, seção "Fase 1 — andamento". Relatórios novos: `docs/ANTIVIRUS.md` e `docs/LICENCAS.md`. Nada commitado desta fase.
+- **Decisões pendentes do usuário:** licença do projeto; chave de assinatura e plugin `process`; qual é o "botão de imprimir" (item 12); commit local desta fase.
+- **Ao retomar:** rodar `npm test`, `npx tsc --noEmit`, `cargo test --lib` e os ignorados E4/E5, conferir o STATUS.md e continuar da primeira tarefa não concluída.
 - **Regras do usuário (resumo):**
   - Mostrar prova de tudo.
   - Um dono por arquivo.
@@ -245,3 +280,9 @@ Estado em 28/11/2026:
   - Commits só no nome do usuário (e-mail `noreply` do GitHub), **sem** linha de coautoria.
   - Esperar o OK ao fim de cada fase.
 - **Arquivos fora do git que importam:** `tools/` (FFmpeg, Whisper, modelo e yt-dlp; recriável com `scripts\setup.ps1`). Builds e dependências (`src-tauri/target`, `node_modules`, `dist`) são recriáveis.
+
+
+### Atualização de 29/11
+
+A pedido do usuário, os itens 1, 2, 3, 4, 8, 10 e 11 foram feitos antes do teste manual da Fase 1 (detalhes e provas no STATUS.md, "Fases 2 e 3"). Campos novos no projeto: `Clip.linkId`, `Project.markers`, animações de texto `pop | slide | drop | zoom`. Arquivos novos: `model/edit.ts`, `model/shortcuts.ts`, `components/ShortcutsDialog.tsx`, `src-tauri/src/peaks.rs`. Também saiu junto: duplicar (Ctrl+D, tarefa 13) e marcadores com navegação (tarefa 14).
+Do item 11 falta "máquina de escrever" e "palavra por palavra" (tarefa 26: escolher entre drawtext por palavra ou legenda ASS).

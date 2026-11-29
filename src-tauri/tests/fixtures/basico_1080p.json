@@ -1,0 +1,110 @@
+{
+  "output": "/saida/basico_1080p.mp4",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 9,
+  "clips": [
+    {
+      "kind": "video",
+      "path": "/midia/a.mp4",
+      "start": 0,
+      "inPoint": 1,
+      "duration": 2,
+      "speed": 2,
+      "volume": 1,
+      "pan": 0,
+      "layer": 0,
+      "keyframes": [],
+      "brightness": 10
+    },
+    {
+      "kind": "image",
+      "path": "/midia/b.png",
+      "start": 2,
+      "inPoint": 0,
+      "duration": 3,
+      "speed": 1,
+      "volume": 1,
+      "pan": 0,
+      "layer": 0,
+      "keyframes": [],
+      "brightness": 0
+    },
+    {
+      "kind": "video",
+      "path": "/midia/a.mp4",
+      "start": 5,
+      "inPoint": 2,
+      "duration": 4,
+      "speed": 1,
+      "volume": 1,
+      "pan": 0,
+      "layer": 0,
+      "keyframes": [],
+      "brightness": 0,
+      "transition": {
+        "type": "dissolve",
+        "duration": 1
+      },
+      "fadeOut": 1
+    },
+    {
+      "kind": "audio",
+      "path": "/midia/c.mp3",
+      "start": 1,
+      "inPoint": 0,
+      "duration": 6,
+      "speed": 1,
+      "volume": 1,
+      "pan": 0,
+      "layer": 0,
+      "keyframes": [],
+      "brightness": 0,
+      "fadeIn": 0.5
+    },
+    {
+      "kind": "text",
+      "text": "Título: \"teste\" 100%",
+      "start": 0.5,
+      "inPoint": 0,
+      "duration": 3,
+      "speed": 1,
+      "volume": 0,
+      "pan": 0,
+      "layer": 0,
+      "keyframes": [],
+      "brightness": 0,
+      "style": {
+        "size": 10,
+        "color": "#ffd400",
+        "bold": true,
+        "box": false,
+        "position": "top",
+        "animation": "rise"
+      }
+    },
+    {
+      "kind": "subtitle",
+      "text": "Legenda com acento: ação",
+      "start": 2,
+      "inPoint": 0,
+      "duration": 3,
+      "speed": 1,
+      "volume": 0,
+      "pan": 0,
+      "layer": 0,
+      "keyframes": [],
+      "brightness": 0,
+      "style": {
+        "size": 4.5,
+        "color": "#ffffff",
+        "bold": false,
+        "box": true,
+        "position": "bottom",
+        "animation": "none"
+      }
+    }
+  ],
+  "normalize": false
+}

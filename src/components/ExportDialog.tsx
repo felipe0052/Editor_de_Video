@@ -2,14 +2,8 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
-import { Project, isSubTrack, projectDuration, resolveStyle, trackMix, videoLayers } from "../model/types";
-
-const PRESETS = {
-  "1080p": { width: 1920, height: 1080 },
-  "720p": { width: 1280, height: 720 },
-  "Vertical 1080x1920": { width: 1080, height: 1920 },
-};
-type Preset = keyof typeof PRESETS;
+import { Project, exportSizes, projectFormat } from "../model/types";
+import { ExportFormat, ExportQuality, buildExportJob, withExtension } from "../model/exportJob";
 
 interface Props {
   project: Project;
@@ -17,8 +11,13 @@ interface Props {
 }
 
 export function ExportDialog({ project, onClose }: Props) {
-  const [preset, setPreset] = useState<Preset>("1080p");
-  const [fps, setFps] = useState(30);
+  // Resoluções na mesma proporção do projeto (o preview mostra exatamente esse formato)
+  const fmt = projectFormat(project);
+  const sizes = exportSizes(fmt);
+  const [sizeIdx, setSizeIdx] = useState(0);
+  const [fps, setFps] = useState(fmt.fps);
+  const [quality, setQuality] = useState<ExportQuality>("alta");
+  const [format, setFormat] = useState<ExportFormat>("mp4");
   const [progress, setProgress] = useState<number | null>(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   const running = progress !== null && !status;
@@ -35,45 +34,16 @@ export function ExportDialog({ project, onClose }: Props) {
 
   async function start() {
     if (!project.clips.length) return setStatus({ ok: false, msg: "A timeline está vazia." });
-    const output = await save({ defaultPath: "meu_video.mp4", filters: [{ name: "Vídeo MP4", extensions: ["mp4"] }] });
-    if (!output) return;
-    const layers = videoLayers(project).filter((t) => !t.hidden).map((t) => t.id);
-    const clips = project.clips.flatMap((c) => {
-      const m = project.media.find((x) => x.id === c.mediaId);
-      const track = project.tracks.find((t) => t.id === c.trackId);
-      if (track?.kind === "video" && !layers.includes(track.id)) return []; // trilha escondida
-      const mix = trackMix(project, c.trackId);
-      return [{
-        kind: isSubTrack(c.trackId) ? "subtitle" : c.text !== undefined ? "text" : track?.kind === "audio" ? "audio" : (m?.kind ?? "video"),
-        path: m?.path,
-        text: c.text,
-        start: c.start,
-        inPoint: c.inPoint,
-        duration: c.duration,
-        speed: c.speed,
-        volume: c.volume * mix.gain,
-        pan: Math.max(-1, Math.min(1, mix.pan + (c.audioFx?.pan ?? 0))),
-        layer: Math.max(0, layers.indexOf(c.trackId)),
-        color: c.color,
-        lut: c.lut,
-        chroma: c.chroma,
-        transform: c.transform,
-        keyframes: c.keyframes ?? [],
-        effects: c.effects,
-        audioFx: c.audioFx,
-        brightness: c.brightness,
-        transition: c.transition,
-        fadeIn: c.fadeIn,
-        fadeOut: c.fadeOut,
-        style: c.text !== undefined ? resolveStyle(c) : undefined,
-      }];
+    const chosen = await save({
+      defaultPath: `${project.name || "meu_video"}.${format}`,
+      filters: [{ name: format === "webm" ? "Vídeo WebM" : "Vídeo MP4", extensions: [format] }],
     });
+    if (!chosen) return;
+    const output = withExtension(chosen, format);
     setStatus(null);
     setProgress(0);
     try {
-      await invoke("export_video", {
-        job: { output: output.endsWith(".mp4") ? output : output + ".mp4", ...PRESETS[preset], fps, duration: end || projectDuration(project), clips, normalize: !!project.normalize },
-      });
+      await invoke("export_video", { job: buildExportJob(project, { output, width: sizes[sizeIdx].width, height: sizes[sizeIdx].height, fps, quality, format }) });
       setProgress(1);
       setStatus({ ok: true, msg: `Vídeo salvo em ${output}` });
     } catch (e) {
@@ -87,21 +57,37 @@ export function ExportDialog({ project, onClose }: Props) {
         <h3>Exportar vídeo</h3>
         <label className="field">
           <span>Resolução</span>
-          <select value={preset} disabled={running} onChange={(e) => setPreset(e.target.value as Preset)}>
-            {Object.keys(PRESETS).map((k) => (
-              <option key={k}>{k}</option>
+          <select value={sizeIdx} disabled={running} onChange={(e) => setSizeIdx(+e.target.value)}>
+            {sizes.map((s, i) => (
+              <option key={s.label} value={i}>{s.label}</option>
             ))}
           </select>
+          <small className="meta">Mesma proporção do projeto. Para mudar a proporção, use o seletor de formato no topo.</small>
         </label>
         <label className="field">
           <span>Quadros por segundo</span>
           <select value={fps} disabled={running} onChange={(e) => setFps(+e.target.value)}>
-            {[24, 30, 60].map((f) => (
+            {[...new Set([24, 25, 30, 60, fmt.fps])].sort((a, b) => a - b).map((f) => (
               <option key={f} value={f}>{f} fps</option>
             ))}
           </select>
         </label>
-        <div className="meta">MP4 (H.264 + AAC) · duração {end.toFixed(1)}s</div>
+        <label className="field">
+          <span>Qualidade</span>
+          <select value={quality} disabled={running} onChange={(e) => setQuality(e.target.value as ExportQuality)}>
+            <option value="alta">Alta (arquivo maior)</option>
+            <option value="media">Média</option>
+            <option value="leve">Leve (arquivo menor, para enviar pela internet)</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>Formato</span>
+          <select value={format} disabled={running} onChange={(e) => setFormat(e.target.value as ExportFormat)}>
+            <option value="mp4">MP4 (H.264 + AAC) — funciona em todo lugar</option>
+            <option value="webm">WebM (VP9 + Opus) — para sites; exporta mais devagar</option>
+          </select>
+        </label>
+        <div className="meta">Duração {end.toFixed(1)}s · cancelar apaga o arquivo incompleto</div>
 
         {progress !== null && (
           <div className="progress">

@@ -4,7 +4,8 @@
     "resources": {
       "../tools/whisper.cpp/build/bin/whisper-cli": "whisper/whisper-cli",
       "../tools/models/ggml-small.bin": "whisper/ggml-small.bin",
-      "../tools/yt-dlp": "yt-dlp"
+      "../tools/yt-dlp": "yt-dlp",
+      "../licencas/": "licencas/"
     }
   }
 }

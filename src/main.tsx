@@ -2,6 +2,10 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
+import { installBrowserGuards } from "./browserGuards";
+
+// Sem menu de navegador no botão direito e sem imprimir/recarregar pelo teclado (item 12)
+installBrowserGuards();
 
 /** Guarda o erro num arquivo de log (pasta temporária) para dar para investigar depois. */
 function report(kind: string, err: unknown) {

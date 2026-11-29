@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { Clip, ColorAdjust, Effects, IDENTITY, Keyframe, Project, TextStyle, Transform, TransitionType, uid } from "../model/types";
+import { Clip, ColorAdjust, Effects, IDENTITY, Keyframe, Project, TEXT_ANIMATIONS, TextAnimation, TextStyle, Transform, TransitionType, uid } from "../model/types";
 import { LOOKS, TEMPLATES, applyLook, applyTemplate } from "../model/looks";
 
 /** Resultado de uma ferramenta: novo projeto + o que mostrar ao usuário. */
@@ -154,7 +154,7 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
         bold: { type: "boolean" },
         box: { type: "boolean", description: "faixa escura atrás do texto" },
         position: { type: "string", enum: ["top", "middle", "bottom"] },
-        animation: { type: "string", enum: ["none", "fade", "rise"] },
+        animation: { type: "string", enum: ["none", "fade", "rise", "pop", "slide", "drop", "zoom", "typewriter", "word"] },
       },
       ["clip_id"],
     ),
@@ -364,7 +364,7 @@ export function runTool(p: Project, name: string, raw: unknown): ToolOutcome {
       if (typeof a.bold === "boolean") st.bold = a.bold;
       if (typeof a.box === "boolean") st.box = a.box;
       if (a.position === "top" || a.position === "middle" || a.position === "bottom") st.position = a.position;
-      if (a.animation === "none" || a.animation === "fade" || a.animation === "rise") st.animation = a.animation;
+      if (typeof a.animation === "string" && a.animation in TEXT_ANIMATIONS) st.animation = a.animation as TextAnimation;
       if (!Object.keys(st).length) return fail(p, "Nenhum campo de estilo válido.");
       return {
         project: { ...p, clips: p.clips.map((c) => (c.id === clip.id ? { ...c, style: { ...c.style, ...st } } : c)) },

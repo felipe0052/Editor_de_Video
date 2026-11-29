@@ -1,35 +1,107 @@
-import { useEffect, useRef, useState } from "react";
-import { Clip, Project, Track, fmtTime } from "../model/types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Clip, MediaItem, Project, Track, fmtTime } from "../model/types";
 import { Mode, atLeast } from "../model/mode";
+import { NEW_TRACK, PEAK_RATE, canMoveToTrack, clipsInBox, moveClips, withLinked } from "../model/edit";
 
 interface Props {
   project: Project;
   time: number;
   duration: number;
-  selectedId?: string;
-  onSelect: (id?: string) => void;
+  selectedIds: string[];
+  onSelect: (ids: string[]) => void;
   onSeek: (t: number) => void;
-  onDropMedia: (mediaId: string, trackId: string, start: number) => void;
+  /** Mídias soltas numa faixa (da biblioteca ou recém-importadas do computador, em `items`). */
+  onDropMedia: (mediaIds: string[], trackId: string, start: number, items?: MediaItem[]) => void;
   onClipChange: (id: string, patch: Partial<Clip>) => void;
+  /** Move clipes no tempo e/ou para outra faixa (um passo de desfazer). */
+  onMoveClips: (ids: string[], dt: number, leadId: string, toTrack?: string) => void;
   aiFocusId?: string;
   mode: Mode;
   onTrackChange: (id: string, patch: Partial<Track>) => void;
   onAddTrack: (kind: "video" | "audio") => void;
+  // Marcadores
+  onMarkerAdd: (t: number) => void;
+  onMarkerMove: (id: string, t: number) => void;
+  onMarkerRemove: (id: string) => void;
+  /** Dois cliques num clipe de áudio: marca o pico mais perto. */
+  onPickPeak: (clipId: string, t: number) => void;
+  /** Picos já calculados, por caminho do arquivo. */
+  peaks: Record<string, Uint8Array>;
+  needPeaks: (path: string) => void;
+  /** Opção escolhida no menu do botão direito de um clipe (t = tempo onde clicou). */
+  onClipMenu: (action: ClipAction, clipId: string, t: number) => void;
 }
 
-type Drag = { id: string; mode: "move" | "left" | "right"; x0: number; orig: Clip; patch: Partial<Clip> };
-const LABEL_W = 90;
+export type ClipAction = "seek" | "split" | "detach" | "unlink" | "duplicate" | "delete" | "peak" | "beats" | "newTrack" | "selectTrack";
 
-export function Timeline({ project, time, duration, selectedId, onSelect, onSeek, onDropMedia, onClipChange, aiFocusId, mode, onTrackChange, onAddTrack }: Props) {
+type Drag =
+  | { kind: "move"; leadId: string; ids: string[]; x0: number; dt: number; toTrack?: string; moved: boolean; collapse: boolean }
+  | { kind: "trim"; id: string; side: "left" | "right"; x0: number; orig: Clip; patch: Partial<Clip> }
+  | { kind: "box"; x0: number; y0: number; x1: number; y1: number; add: boolean; base: string[] }
+  | { kind: "marker"; id: string; x0: number; t0: number; t: number; moved: boolean };
+
+const LABEL_W = 90;
+const laneAt = (x: number, y: number) =>
+  (document.elementFromPoint(x, y) as HTMLElement | null)?.closest<HTMLElement>(".lane[data-track]") ?? null;
+
+/** Forma de onda de um clipe (SVG, uma linha vertical por coluna). */
+function Waveform({ clip, peaks, width }: { clip: Clip; peaks: Uint8Array; width: number }) {
+  const d = useMemo(() => {
+    const cols = Math.max(1, Math.min(1500, Math.round(width / 2)));
+    const a = clip.inPoint * PEAK_RATE;
+    const span = clip.duration * clip.speed * PEAK_RATE;
+    let path = "";
+    for (let i = 0; i < cols; i++) {
+      const lo = Math.floor(a + (span * i) / cols);
+      const hi = Math.max(lo + 1, Math.floor(a + (span * (i + 1)) / cols));
+      let m = 0;
+      for (let j = lo; j < hi && j < peaks.length; j++) if (peaks[j] > m) m = peaks[j];
+      const h = Math.max(0.5, (m / 255) * 48);
+      path += `M${i + 0.5} ${(50 - h).toFixed(1)}V${(50 + h).toFixed(1)}`;
+    }
+    return { path, cols };
+  }, [clip.inPoint, clip.duration, clip.speed, peaks, width]);
+  return (
+    <svg className="waveform" viewBox={`0 0 ${d.cols} 100`} preserveAspectRatio="none" aria-hidden>
+      <path d={d.path} />
+    </svg>
+  );
+}
+
+export function Timeline(props: Props) {
+  const { project, time, duration, selectedIds, onSelect, onSeek, onDropMedia, onClipChange, onMoveClips, aiFocusId, mode, onTrackChange, onAddTrack } = props;
   const [pps, setPps] = useState(40); // pixels por segundo
   const [drag, setDrag] = useState<Drag | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  dragRef.current = drag;
   const scroller = useRef<HTMLDivElement>(null);
+  const markers = project.markers ?? [];
+  // Menu do botão direito
+  const [menu, setMenu] = useState<{ x: number; y: number; clipId: string; t: number } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: Event) => {
+      if (e instanceof MouseEvent && (e.target as HTMLElement | null)?.closest(".ctx-menu")) return;
+      setMenu(null);
+    };
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setMenu(null);
+    window.addEventListener("mousedown", close, true);
+    window.addEventListener("wheel", close, true);
+    window.addEventListener("keydown", esc, true);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("mousedown", close, true);
+      window.removeEventListener("wheel", close, true);
+      window.removeEventListener("keydown", esc, true);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
 
-  // Mídia solta sobre uma trilha (arrastada da biblioteca com o mouse)
+  // Mídia solta sobre uma faixa (arrastada da biblioteca ou do computador)
   const dropRef = useRef<(e: Event) => void>(() => {});
   dropRef.current = (e: Event) => {
-    const d = (e as CustomEvent<{ mediaId: string; trackId: string; clientX: number }>).detail;
-    if (d?.mediaId && d.trackId) onDropMedia(d.mediaId, d.trackId, snap(xToTime(d.clientX)));
+    const d = (e as CustomEvent<{ mediaIds: string[]; items?: MediaItem[]; trackId: string; clientX: number }>).detail;
+    if (d?.mediaIds?.length && d.trackId) onDropMedia(d.mediaIds, d.trackId, snap(xToTime(d.clientX)), d.items);
   };
   useEffect(() => {
     const h = (e: Event) => dropRef.current(e);
@@ -37,63 +109,177 @@ export function Timeline({ project, time, duration, selectedId, onSelect, onSeek
     return () => window.removeEventListener("media-drop", h);
   }, []);
 
+  // Pede os picos de áudio dos clipes nas faixas de áudio
+  useEffect(() => {
+    const audioTracks = new Set(project.tracks.filter((t) => t.kind === "audio").map((t) => t.id));
+    for (const c of project.clips) {
+      if (!audioTracks.has(c.trackId)) continue;
+      const m = project.media.find((x) => x.id === c.mediaId);
+      if (m && m.kind !== "image" && !props.peaks[m.path]) props.needPeaks(m.path);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.clips, project.media, project.tracks, props.peaks]);
+
   const xToTime = (clientX: number) => {
     const r = scroller.current!.getBoundingClientRect();
     return Math.max(0, (clientX - r.left - LABEL_W + scroller.current!.scrollLeft) / pps);
   };
 
-  const snap = (t: number) => {
-    const points = [0, time, ...project.clips.flatMap((c) => [c.start, c.start + c.duration])];
-    const near = points.find((p) => Math.abs(p - t) * pps < 8);
-    return near ?? t;
+  /** Encaixa em 0, no cursor, nas pontas dos outros clipes e nos marcadores (a menos de 8 px). */
+  const snap = (t: number, ignore: string[] = []) => {
+    const points = [0, time, ...markers.map((m) => m.t), ...project.clips.filter((c) => !ignore.includes(c.id)).flatMap((c) => [c.start, c.start + c.duration])];
+    let best: number | undefined;
+    for (const p of points) if (Math.abs(p - t) * pps < 8 && (best === undefined || Math.abs(p - t) < Math.abs(best - t))) best = p;
+    return best ?? t;
   };
 
-  function startDrag(e: React.MouseEvent, clip: Clip, mode: Drag["mode"]) {
+  function clipDown(e: React.MouseEvent, clip: Clip) {
+    if (e.button !== 0) return;
     e.stopPropagation();
-    onSelect(clip.id);
-    setDrag({ id: clip.id, mode, x0: e.clientX, orig: clip, patch: {} });
+    const mod = e.ctrlKey || e.metaKey || e.shiftKey;
+    let ids = selectedIds;
+    if (mod) {
+      if (ids.includes(clip.id)) {
+        onSelect(ids.filter((x) => x !== clip.id));
+        return; // tirou da seleção: não arrasta
+      }
+      ids = [...ids, clip.id];
+    } else if (!ids.includes(clip.id)) ids = [clip.id];
+    if (ids !== selectedIds) onSelect(ids);
+    setDrag({ kind: "move", leadId: clip.id, ids, x0: e.clientX, dt: 0, moved: false, collapse: !mod && selectedIds.includes(clip.id) && selectedIds.length > 1 });
   }
 
-  function onMove(e: React.MouseEvent) {
+  function trimDown(e: React.MouseEvent, clip: Clip, side: "left" | "right") {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    onSelect([clip.id]);
+    setDrag({ kind: "trim", id: clip.id, side, x0: e.clientX, orig: clip, patch: {} });
+  }
+
+  function laneDown(e: React.MouseEvent) {
+    if (e.button !== 0) return;
+    // Clicar no vazio só move o cursor: a seleção continua (Esc tira). Arrastar desenha a caixa de seleção.
+    onSeek(xToTime(e.clientX));
+    const add = e.ctrlKey || e.metaKey || e.shiftKey;
+    setDrag({ kind: "box", x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, add, base: add ? selectedIds : [] });
+  }
+
+  function markerDown(e: React.MouseEvent, id: string, t: number) {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    setDrag({ kind: "marker", id, x0: e.clientX, t0: t, t, moved: false });
+  }
+
+  const boxIds = (d: Extract<Drag, { kind: "box" }>) => {
+    const [ya, yb] = d.y0 < d.y1 ? [d.y0, d.y1] : [d.y1, d.y0];
+    const lanes = Array.from(scroller.current?.querySelectorAll<HTMLElement>(".lane[data-track]") ?? []);
+    const tracks = lanes.filter((l) => {
+      const r = l.getBoundingClientRect();
+      return r.bottom > ya && r.top < yb;
+    }).map((l) => l.dataset.track!);
+    return clipsInBox(project, tracks, xToTime(d.x0), xToTime(d.x1));
+  };
+
+  // Arrastos acompanham o mouse na janela toda (não param ao sair da timeline)
+  useEffect(() => {
     if (!drag) return;
-    const dt = (e.clientX - drag.x0) / pps;
-    const o = drag.orig;
-    const media = project.media.find((m) => m.id === o.mediaId);
-    const maxLen = media && media.kind !== "image" ? (media.duration - o.inPoint) / o.speed : Infinity;
-    let patch: Partial<Clip> = {};
-    if (drag.mode === "move") patch = { start: snap(Math.max(0, o.start + dt)) };
-    if (drag.mode === "right") patch = { duration: Math.max(0.1, Math.min(maxLen, snap(o.start + o.duration + dt) - o.start)) };
-    if (drag.mode === "left") {
-      const d = Math.max(-o.inPoint / o.speed, Math.min(o.duration - 0.1, snap(o.start + dt) - o.start));
-      patch = { start: o.start + d, duration: o.duration - d, inPoint: o.inPoint + d * o.speed };
-    }
-    setDrag({ ...drag, patch });
-  }
+    const move = (e: MouseEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      if (d.kind === "move") {
+        const moved = d.moved || Math.abs(e.clientX - d.x0) > 3 || !!laneAt(e.clientX, e.clientY) && laneAt(e.clientX, e.clientY)!.dataset.track !== project.clips.find((c) => c.id === d.leadId)?.trackId;
+        if (!moved) return;
+        const lead = project.clips.find((c) => c.id === d.leadId);
+        if (!lead) return;
+        const moving = withLinked(project, d.ids);
+        const raw = Math.max(0, lead.start + (e.clientX - d.x0) / pps);
+        let start = snap(raw, moving);
+        if (start === raw) {
+          const end = snap(raw + lead.duration, moving);
+          if (end !== raw + lead.duration) start = end - lead.duration; // encaixa pela ponta direita
+        }
+        const target = laneAt(e.clientX, e.clientY)?.dataset.track;
+        const leadKind = project.tracks.find((t) => t.id === lead.trackId)?.kind;
+        let toTrack: string | undefined;
+        if (target && target !== lead.trackId) {
+          if (canMoveToTrack(project, lead, target)) toTrack = target;
+          // Faixa de outro tipo (ou a faixa nova que aparece durante o arrasto): cria uma faixa nova
+          else if (leadKind === "video" || leadKind === "audio") toTrack = NEW_TRACK;
+        }
+        setDrag({ ...d, moved, dt: Math.max(0, start) - lead.start, toTrack });
+      } else if (d.kind === "trim") {
+        const o = d.orig;
+        const dt = (e.clientX - d.x0) / pps;
+        const media = project.media.find((m) => m.id === o.mediaId);
+        const maxLen = media && media.kind !== "image" ? (media.duration - o.inPoint) / o.speed : Infinity;
+        let patch: Partial<Clip> = {};
+        if (d.side === "right") patch = { duration: Math.max(0.1, Math.min(maxLen, snap(o.start + o.duration + dt, [o.id]) - o.start)) };
+        else {
+          const k = Math.max(-o.inPoint / o.speed, Math.min(o.duration - 0.1, snap(o.start + dt, [o.id]) - o.start));
+          patch = { start: o.start + k, duration: o.duration - k, inPoint: o.inPoint + k * o.speed };
+        }
+        setDrag({ ...d, patch });
+      } else if (d.kind === "box") {
+        setDrag({ ...d, x1: e.clientX, y1: e.clientY });
+      } else if (d.kind === "marker") {
+        const moved = d.moved || Math.abs(e.clientX - d.x0) > 3;
+        if (moved) setDrag({ ...d, moved, t: snap(Math.max(0, d.t0 + (e.clientX - d.x0) / pps)) });
+      }
+    };
+    const up = () => {
+      const d = dragRef.current;
+      setDrag(null);
+      if (!d) return;
+      if (d.kind === "move") {
+        if (d.moved && (Math.abs(d.dt) > 1e-6 || d.toTrack)) onMoveClips(d.ids, d.dt, d.leadId, d.toTrack);
+        else if (!d.moved && d.collapse) onSelect([d.leadId]); // clique simples num clipe de um grupo: fica só ele
+      } else if (d.kind === "trim") {
+        if (Object.keys(d.patch).length) onClipChange(d.id, d.patch);
+      } else if (d.kind === "box") {
+        if (Math.hypot(d.x1 - d.x0, d.y1 - d.y0) > 4) onSelect([...new Set([...d.base, ...boxIds(d)])]);
+      } else if (d.kind === "marker") {
+        if (d.moved) props.onMarkerMove(d.id, d.t);
+        else onSeek(d.t0);
+      }
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    return () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drag !== null, project, pps, time]);
 
-  function endDrag() {
-    if (drag && Object.keys(drag.patch).length) onClipChange(drag.id, drag.patch);
-    setDrag(null);
-  }
+  // Projeto como aparece durante o arrasto (move de verdade só ao soltar)
+  const shown = drag?.kind === "move" && drag.moved ? moveClips(project, drag.ids, drag.dt, drag.leadId, drag.toTrack) : project;
+  const movingIds = drag?.kind === "move" && drag.moved ? new Set(withLinked(project, drag.ids)) : null;
+  const boxSel = drag?.kind === "box" && Math.hypot(drag.x1 - drag.x0, drag.y1 - drag.y0) > 4 ? new Set([...drag.base, ...boxIds(drag)]) : null;
+  const isSel = (id: string) => (boxSel ? boxSel.has(id) : selectedIds.includes(id));
+  const linkedToSel = new Set(withLinked(project, selectedIds));
 
   const width = (duration + 10) * pps;
   const ticks = Array.from({ length: Math.ceil(duration + 10) }, (_, i) => i);
   const step = pps < 20 ? 10 : pps < 60 ? 5 : 1;
 
   return (
-    <section className="timeline" onMouseMove={onMove} onMouseUp={endDrag} onMouseLeave={endDrag}>
+    <section className={`timeline ${drag?.kind === "move" && drag.moved ? "moving" : ""}`}>
       <div className="tl-toolbar">
         <span>Zoom</span>
         <input type="range" min={5} max={200} value={pps} onChange={(e) => setPps(+e.target.value)} />
+        <button className="mini" onClick={() => props.onMarkerAdd(time)} title="Marcador no cursor (M). Arraste para mover, dois cliques para apagar.">📍 Marcador</button>
         {atLeast(mode, "completo") && (
           <>
             <button className="mini" onClick={() => onAddTrack("video")} title="Nova camada de vídeo por cima das outras">+ Trilha de vídeo</button>
             <button className="mini" onClick={() => onAddTrack("audio")} title="Nova trilha de áudio (música, narração…)">+ Trilha de áudio</button>
           </>
         )}
+        {selectedIds.length > 1 && <span className="sel-count">{selectedIds.length} clipes selecionados</span>}
+        <span className="tl-hint">Ctrl+clique ou arraste no vazio: vários · arraste para outra faixa · botão direito: opções</span>
       </div>
       <div className="tl-scroll" ref={scroller}>
         <div style={{ width: width + LABEL_W, position: "relative" }}>
-          <div className="ruler" style={{ marginLeft: LABEL_W }} onMouseDown={(e) => onSeek(xToTime(e.clientX))}>
+          <div className="ruler" style={{ marginLeft: LABEL_W }} onMouseDown={(e) => e.button === 0 && onSeek(xToTime(e.clientX))} onDoubleClick={(e) => props.onMarkerAdd(snap(xToTime(e.clientX)))} title="Dois cliques: novo marcador">
             {ticks
               .filter((i) => i % step === 0)
               .map((i) => (
@@ -101,8 +287,24 @@ export function Timeline({ project, time, duration, selectedId, onSelect, onSeek
                   {fmtTime(i).slice(0, 5)}
                 </span>
               ))}
+            {markers.map((m) => {
+              const t = drag?.kind === "marker" && drag.id === m.id ? drag.t : m.t;
+              return (
+                <i
+                  key={m.id}
+                  className="marker"
+                  style={{ left: t * pps }}
+                  title={`${m.label ? m.label + " · " : ""}${fmtTime(t)}\nClique: ir até aqui · arraste: mover · dois cliques: apagar`}
+                  onMouseDown={(e) => markerDown(e, m.id, m.t)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    props.onMarkerRemove(m.id);
+                  }}
+                />
+              );
+            })}
           </div>
-          {project.tracks.map((tr) => (
+          {shown.tracks.map((tr) => (
             <div key={tr.id} className="track">
               <div className="track-label">
                 <span>{tr.name}</span>
@@ -119,46 +321,100 @@ export function Timeline({ project, time, duration, selectedId, onSelect, onSeek
                 )}
               </div>
               <div
-                className={`lane lane-${tr.kind} ${tr.hidden || tr.mute ? "lane-off" : ""}`}
-                onMouseDown={(e) => {
-                  onSelect(undefined);
-                  onSeek(xToTime(e.clientX));
-                }}
+                className={`lane lane-${tr.kind} ${tr.hidden || tr.mute ? "lane-off" : ""} ${drag?.kind === "move" && (drag.toTrack === tr.id || (drag.toTrack === NEW_TRACK && !project.tracks.some((o) => o.id === tr.id))) ? "drop-target" : ""}`}
+                onMouseDown={laneDown}
                 data-track={tr.id}
               >
-                {project.clips
+                {shown.clips
                   .filter((c) => c.trackId === tr.id)
                   .map((c0) => {
-                    const c = drag?.id === c0.id ? { ...c0, ...drag.patch } : c0;
+                    const c = drag?.kind === "trim" && drag.id === c0.id ? { ...c0, ...drag.patch } : c0;
                     const m = project.media.find((x) => x.id === c.mediaId);
+                    const peaks = tr.kind === "audio" && m ? props.peaks[m.path] : undefined;
                     return (
                       <div
                         key={c.id}
-                        className={`clip clip-${tr.kind} ${selectedId === c.id ? "selected" : ""} ${aiFocusId === c.id ? "ai-touch" : ""}`}
+                        className={`clip clip-${tr.kind} ${isSel(c.id) ? "selected" : ""} ${!isSel(c.id) && linkedToSel.has(c.id) ? "linked-sel" : ""} ${movingIds?.has(c.id) ? "dragging" : ""} ${aiFocusId === c.id ? "ai-touch" : ""}`}
                         style={{ left: c.start * pps, width: c.duration * pps }}
-                        onMouseDown={(e) => startDrag(e, c0, "move")}
+                        onMouseDown={(e) => clipDown(e, c0)}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          // Dois cliques: leva o cursor até esse ponto. Com Alt, num áudio: marcador no pico mais perto.
+                          if (e.altKey && tr.kind === "audio") props.onPickPeak(c.id, xToTime(e.clientX));
+                          else onSeek(xToTime(e.clientX));
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (!selectedIds.includes(c.id)) onSelect([c.id]);
+                          setMenu({ x: e.clientX, y: e.clientY, clipId: c.id, t: xToTime(e.clientX) });
+                        }}
+                        title="Dois cliques: ir até este ponto · botão direito: opções do clipe"
                       >
-                        <div className="handle left" onMouseDown={(e) => startDrag(e, c0, "left")} />
+                        {peaks && <Waveform clip={c} peaks={peaks} width={c.duration * pps} />}
+                        <div className="handle left" onMouseDown={(e) => trimDown(e, c0, "left")} />
                         {c.transition && <div className="tr-mark" style={{ width: Math.max(8, c.transition.duration * pps) }} title={`Transição: ${c.transition.type}`} />}
                         {c.fadeIn ? <div className="fade-mark in" style={{ width: c.fadeIn * pps }} /> : null}
                         {c.fadeOut ? <div className="fade-mark out" style={{ width: c.fadeOut * pps }} /> : null}
-                        <span>{c.text ?? m?.name}</span>
+                        <span>
+                          {c.linkId && <b className="link-badge" title="Ligado: vídeo e áudio andam juntos">🔗</b>}
+                          {c.text ?? m?.name}
+                        </span>
                         {c.look && <em className="badge">{c.look}</em>}
                         {c.chroma && <em className="badge" title="Tela verde">🟩</em>}
                         {c.keyframes?.map((k, i) => (
                           <i key={i} className="kf-dot" style={{ left: k.t * pps }} title={`Keyframe ${k.t.toFixed(2)}s`} />
                         ))}
                         {c.speed !== 1 && <em>{c.speed}x</em>}
-                        <div className="handle right" onMouseDown={(e) => startDrag(e, c0, "right")} />
+                        <div className="handle right" onMouseDown={(e) => trimDown(e, c0, "right")} />
                       </div>
                     );
                   })}
               </div>
             </div>
           ))}
+          {markers.map((m) => (
+            <div key={m.id} className="marker-line" style={{ left: LABEL_W + (drag?.kind === "marker" && drag.id === m.id ? drag.t : m.t) * pps }} />
+          ))}
           <div className="playhead" style={{ left: LABEL_W + time * pps }} />
         </div>
       </div>
+      {menu && (() => {
+        const c = project.clips.find((x) => x.id === menu.clipId);
+        if (!c) return null;
+        const tk = project.tracks.find((t) => t.id === c.trackId)?.kind;
+        const m = project.media.find((x) => x.id === c.mediaId);
+        const many = selectedIds.length > 1 && selectedIds.includes(c.id);
+        const canSplit = menu.t > c.start + 0.05 && menu.t < c.start + c.duration - 0.05;
+        const items: [ClipAction, string, boolean][] = [
+          ["seek", "⏱ Ir até este ponto", true],
+          ["split", "✂ Dividir aqui", canSplit],
+          ["detach", "🔊 Separar áudio do vídeo", tk === "video" && m?.kind === "video" && !c.linkId],
+          ["unlink", "🔗 Desligar vídeo e áudio", !!c.linkId],
+          ["peak", "📍 Marcador no pico mais perto", tk === "audio"],
+          ["beats", "🎯 Marcar batidas deste áudio", tk === "audio"],
+          ["newTrack", "⬆ Mover para uma faixa nova", tk === "video" || tk === "audio"],
+          ["selectTrack", "☰ Selecionar todos desta faixa", true],
+          ["duplicate", many ? `⧉ Duplicar (${selectedIds.length})` : "⧉ Duplicar", true],
+          ["delete", many ? `🗑 Excluir (${selectedIds.length})` : "🗑 Excluir", true],
+        ];
+        return (
+          <div className="ctx-menu" style={{ left: Math.min(menu.x, window.innerWidth - 240), top: Math.min(menu.y, window.innerHeight - 330) }} onContextMenu={(e) => e.preventDefault()}>
+            <div className="ctx-title">{c.text ?? m?.name ?? "Clipe"}</div>
+            {items.filter(([, , ok]) => ok).map(([a, label]) => (
+              <button key={a} className={a === "delete" ? "danger" : ""} onClick={() => { setMenu(null); props.onClipMenu(a, c.id, menu.t); }}>
+                {label}
+              </button>
+            ))}
+          </div>
+        );
+      })()}
+      {drag?.kind === "box" && Math.hypot(drag.x1 - drag.x0, drag.y1 - drag.y0) > 4 && (
+        <div
+          className="sel-box"
+          style={{ left: Math.min(drag.x0, drag.x1), top: Math.min(drag.y0, drag.y1), width: Math.abs(drag.x1 - drag.x0), height: Math.abs(drag.y1 - drag.y0) }}
+        />
+      )}
     </section>
   );
 }

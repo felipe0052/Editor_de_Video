@@ -50,7 +50,9 @@ input[type="range"] { padding: 0; width: 100%; accent-color: var(--accent); }
 .media-item span { display: block; font-size: 11px; padding: 3px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .preview { background: var(--bg); align-items: center; justify-content: center; }
-.screen { position: relative; width: 100%; max-height: calc(100% - 44px); aspect-ratio: 16 / 9; background: #000; border-radius: 6px; overflow: hidden; }
+/* A área ocupa o espaço livre; a tela dentro dela tem o tamanho calculado no Preview (proporção do projeto) */
+.screen-area { flex: 1; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; }
+.screen { position: relative; flex: none; background: #000; overflow: hidden; }
 .screen video, .screen img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .screen-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); }
 .overlay-text { position: absolute; left: 0; right: 0; bottom: 12%; text-align: center; font-size: 4vh; font-weight: 700; color: #fff; text-shadow: 0 2px 6px #000; pointer-events: none; }
@@ -129,9 +131,10 @@ select { background: var(--panel-2); color: var(--text); border: 1px solid var(-
 .props { overflow-y: auto; }
 .screen { container-type: size; }
 .layer { position: absolute; inset: 0; }
-.overlay-text { bottom: auto; font-size: 7cqh; font-weight: 400; text-shadow: none; line-height: 1.25; padding: 0 4%; }
-.overlay-text span.outlined { text-shadow: 0 0 3px #000, 0 2px 6px #000; }
-.overlay-text span.boxed { background: rgba(0,0,0,.6); padding: .1em .45em; border-radius: .2em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+/* Texto igual ao da exportação (drawtext): mesma fonte, sem quebra de linha, contorno e faixa medidos em pixels do vídeo (--u) */
+.overlay-text { bottom: auto; font-size: 7cqh; font-weight: 400; text-shadow: none; line-height: 1; white-space: nowrap; font-family: Arial, "DejaVu Sans", sans-serif; }
+.overlay-text span.outlined { -webkit-text-stroke: calc(6 * var(--u, 1px)) #000; paint-order: stroke fill; }
+.overlay-text span.boxed { display: inline-block; background: rgba(0,0,0,.6); padding: calc(12 * var(--u, 1px)); }
 .ai-ref { display: flex; gap: 6px; }
 .ai-ref input { flex: 1; min-width: 0; }
 .ai-ref-progress { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
@@ -240,3 +243,41 @@ body.dragging-media, body.dragging-media * { cursor: grabbing !important; user-s
 .key-steps a { color: var(--accent); }
 .ai-msg small { display: block; font-size: 11px; }
 .ai-status { color: #ffd34d; font-size: 12px; animation: pulse 1.2s infinite; }
+.format-select { padding: 3px 6px; font-size: 12px; max-width: 190px; }
+/* Desfazer, refazer, dividir, excluir e Exportar ficam sempre visíveis à direita; o resto da barra rola se faltar espaço */
+.topbar-fixed { position: sticky; right: 0; margin-left: auto; display: flex; gap: 6px; padding-left: 8px; background: var(--panel); box-shadow: -10px 0 10px -6px var(--panel); }
+.topbar .spacer { min-width: 0; }
+.warn { background: rgba(255, 184, 77, .12); border: 1px solid rgba(255, 184, 77, .45); border-radius: 6px; padding: 7px 8px; font-size: 12px; line-height: 1.45; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.media-item.selected { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79, 140, 255, .45); }
+.media-grid:focus { outline: none; }
+.lib-actions { flex-wrap: wrap; } .lib-actions button { white-space: nowrap; }
+.media-item .proxy-badge { position: absolute; top: 4px; left: 4px; font-style: normal; font-size: 10px; padding: 0 5px; border-radius: 4px; background: rgba(0,0,0,.65); color: #9fe0b8; }
+.media-item .proxy-badge.gerando { color: #ffd34d; animation: pulse 1.2s infinite; }
+/* Sem o painel da IA, o preview ganha o espaço */
+.app.sem-ia .workspace { grid-template-columns: 230px minmax(0, 1fr) 230px; }
+
+/* ---- Fase 2/3: seleção múltipla, faixas, marcadores e forma de onda ---- */
+.clip.linked-sel { border-color: rgba(255,255,255,.45); border-style: dashed; }
+.clip.dragging { opacity: .85; z-index: 3; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+.timeline.moving, .timeline.moving * { cursor: grabbing !important; }
+.lane.drop-target { outline: 2px dashed #7fb8ff; outline-offset: -2px; background: rgba(127,184,255,.08); }
+.clip .waveform { position: absolute; inset: 2px 0; width: 100%; height: calc(100% - 4px); pointer-events: none; }
+.clip .waveform path { stroke: rgba(255,255,255,.55); stroke-width: 1; vector-effect: non-scaling-stroke; fill: none; }
+.clip > span, .clip > em { position: relative; z-index: 1; }
+.link-badge { font-weight: normal; margin-right: 3px; }
+.sel-box { position: fixed; border: 1px solid #7fb8ff; background: rgba(127,184,255,.15); pointer-events: none; z-index: 30; }
+.sel-count { color: #fff; background: rgba(127,184,255,.25); padding: 1px 8px; border-radius: 10px; font-size: 11px; }
+.tl-hint { margin-left: auto; font-size: 10px; opacity: .7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.marker { position: absolute; top: 0; width: 11px; height: 14px; margin-left: -5px; background: #ffcc33; clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); cursor: ew-resize; z-index: 5; }
+.marker:hover { background: #ffe080; }
+.marker-line { position: absolute; top: 22px; bottom: 0; width: 1px; background: rgba(255,204,51,.45); pointer-events: none; z-index: 3; }
+.keys-list { display: flex; flex-direction: column; gap: 4px; max-height: 52vh; overflow: auto; }
+.keys-row { display: grid; grid-template-columns: 1fr 160px auto auto; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; }
+.keys-row:nth-child(odd) { background: rgba(255,255,255,.03); }
+.keys-row.listening { background: rgba(127,184,255,.18); }
+.keys-row kbd { font-family: inherit; font-size: 12px; background: rgba(255,255,255,.08); border: 1px solid var(--border); border-radius: 5px; padding: 2px 8px; text-align: center; }
+.ctx-menu { position: fixed; z-index: 40; min-width: 220px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,.5); display: flex; flex-direction: column; }
+.ctx-menu .ctx-title { font-size: 11px; color: var(--muted); padding: 4px 8px 6px; border-bottom: 1px solid var(--border); margin-bottom: 3px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-menu button { background: none; border: none; text-align: left; padding: 6px 10px; border-radius: 5px; color: inherit; font-size: 12px; cursor: pointer; }
+.ctx-menu button:hover { background: rgba(127,184,255,.18); }
+.ctx-menu button.danger:hover { background: rgba(255,90,90,.25); }

@@ -7,17 +7,24 @@ const VERSION = 1;
 
 export const nameFromPath = (path: string) => (path.split(/[\\/]/).pop() ?? path).replace(/\.mev$/i, "");
 
-export async function saveProject(path: string, p: Project) {
+function serialize(p: Project, name: string) {
   const data = {
     app: "editor-de-video",
     version: VERSION,
-    project: { ...p, name: nameFromPath(path), media: p.media.map(({ url: _url, ...m }) => m) },
+    project: { ...p, name, media: p.media.map(({ url: _url, ...m }) => m) },
   };
-  await invoke("write_text", { path, contents: JSON.stringify(data, null, 2) });
+  return JSON.stringify(data, null, 2);
 }
 
-/** Abre um .mev. Devolve o projeto e a lista de mídias que não foram encontradas no disco. */
-export async function loadProject(path: string): Promise<{ project: Project; missing: string[] }> {
+export async function saveProject(path: string, p: Project) {
+  await invoke("write_text", { path, contents: serialize(p, nameFromPath(path)) });
+}
+
+/**
+ * Abre um .mev. Devolve o projeto e a lista de mídias que não foram encontradas no disco.
+ * `keepName`: usa o nome guardado no arquivo (para cópias de salvamento automático) em vez do nome do arquivo.
+ */
+export async function loadProject(path: string, keepName = false): Promise<{ project: Project; missing: string[] }> {
   const raw = await invoke<string>("read_text", { path });
   let data: { app?: string; version?: number; project?: Project };
   try {
@@ -31,7 +38,25 @@ export async function loadProject(path: string): Promise<{ project: Project; mis
   const p = data.project;
   const exists = await invoke<boolean[]>("files_exist", { paths: p.media.map((m) => m.path) });
   return {
-    project: withSubTrack({ ...p, name: nameFromPath(path), media: p.media.map((m) => ({ ...m, url: convertFileSrc(m.path) })) }),
+    project: withSubTrack({ ...p, name: keepName ? p.name : nameFromPath(path), media: p.media.map((m) => ({ ...m, url: convertFileSrc(m.path) })) }),
     missing: p.media.filter((_, i) => !exists[i]).map((m) => m.path),
   };
 }
+
+// ---- Salvamento automático ----
+
+/** Intervalo do salvamento automático. */
+export const AUTOSAVE_MS = 60_000;
+
+/** Onde fica a cópia automática: ao lado do projeto, ou na pasta do app se o projeto nunca foi salvo. */
+export const autosavePathFor = (filePath: string | null, appDir: string) =>
+  filePath ? `${filePath}.autosave` : `${appDir.replace(/[\\/]+$/, "")}/sem-titulo.mev.autosave`;
+
+/** Grava a cópia automática mantendo o nome do projeto. */
+export async function writeAutosave(path: string, p: Project) {
+  await invoke("write_text", { path, contents: serialize(p, p.name) });
+}
+
+/** Vale oferecer a recuperação? Só se a cópia existe e é mais nova que o projeto salvo (folga de 1 s). */
+export const shouldOfferRecovery = (projectMtime: number | null, autosaveMtime: number | null) =>
+  autosaveMtime !== null && (projectMtime === null || autosaveMtime > projectMtime + 1000);

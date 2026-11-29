@@ -125,7 +125,62 @@ Diagnóstico da Fase 0, de 28/11/2026, versão 0.2.0 (commit `5a73277`). Reaudit
 | Funcionalidade | Status |
 |---|---|
 | Opção para esconder a IA | AUSENTE |
-| Baixar atualização do app pelo próprio app | AUSENTE |
+| Baixar atualização do app pelo próprio app (só a opção A: repositório público, sem segundo repositório) | AUSENTE |
+
+## Pedidos novos (28/11, segunda conversa) — fase de cada um no PLAN.md
+
+| # | Funcionalidade / problema | Status | Fase |
+|---|---|---|---|
+| 1 | Separar o áudio do vídeo em outra faixa | PARCIAL (só manual) | 3 |
+| 2 | Arrastar vídeo, áudio e texto entre faixas compatíveis | AUSENTE | 2 |
+| 3 | Forma de onda + marcadores de batida com encaixe | AUSENTE | 3 |
+| 4 | Seleção múltipla na timeline e na biblioteca | AUSENTE | 2 |
+| 5 | Painel de Propriedades some ao clicar no clipe | a reproduzir | 1 |
+| 6 | Tela preta ao ativar o chroma key | a reproduzir | 1 |
+| 7 | Antivírus reclamou do app em outro Windows | a investigar | 1 (só investigação) |
+| 8 | Arrastar arquivos do computador direto para a timeline | AUSENTE (hoje só vão para a biblioteca) | 2 |
+| 9 | Remover arquivos da biblioteca | AUSENTE | 1 |
+| 10 | Tela para personalizar atalhos | AUSENTE | 2 |
+| 11 | Animações de legenda (inclusive palavra por palavra) | AUSENTE | 3 |
+| 12 | Tirar o "botão de imprimir" (menu padrão do WebView2 no botão direito; confirmado por print) | ✅ antecipado com aprovação (falta conferir no app real) | 1 |
+
+## Registro de correções
+
+- **28/11, segunda conversa:** o repositório `felipe0052/Editor_de_Video` é **público** (API do GitHub: `"visibility": "public"`); a afirmação anterior de que era privado estava errada. O release `v0.2.0` está **publicado** com `.exe` (493,7 MB), `.AppImage` e `.deb`. Item 7 da rodada anterior: **só a opção A**.
+
+## Fase 1 — andamento
+
+**Verificação final (28/11):** `tsc` ok · `vite build` ok · **68 testes TS** (4 arquivos, inclusive 37 snapshots) · **10 testes Rust** (inclusive exportação real com todos os recursos, WebM/MP4, proxy 4K, sincronia e golden files). Arquivos de teste removidos de `public/`.
+
+**Pendências da Fase 1:**
+- Tarefa 17 (atualizador): espera a chave de assinatura e a aprovação do plugin `process`.
+- Medição do preview com 1/5/20 clipes: inválida (painel do navegador escondido) → `TESTES_MANUAIS.md` item 11.
+- Item 12 da lista nova: confirmar qual é o "botão de imprimir".
+- Teste antigo `analyze::tests::analisa_video_de_teste`: aponta para um caminho de Linux (`/tmp/...`) e não roda no Windows (já era assim antes desta fase).
+- Testes no app real: `TESTES_MANUAIS.md`.
+
+| Tarefa | Status | Evidência |
+|---|---|---|
+| 0. Mudança de pasta | ✅ | `npm ci`, tsc, build, testes e E4/E5/E6 na pasta nova; exportação sem piora (mediana 8,63 s × 8,81 s) |
+| 1. Vitest | ✅ | vitest 5.1.2 (MIT) em devDependencies; `npm test`. Para os tipos do Node nos testes foi usado um arquivo de declaração mínimo (`src/test/node-shim.d.ts`), sem `@types/node` |
+| 2. Testes do comportamento atual | ✅ | 52 testes TS + 32 snapshots (Properties em 3 modos × 6 tipos de clipe; filtros; modelos; jobs de exportação). Ida e volta do `.mev` com o Tauri simulado. Golden files do Rust: `src-tauri/tests/golden/*.args` (FFmpeg gerado a partir dos jobs do botão Exportar). Para testar sem React, o histórico e o mapeamento da exportação foram extraídos para funções puras (`model/history.ts`, `model/exportJob.ts`) sem mudar a lógica |
+| 4. Item 5 — Propriedades somem | ✅ (falta conferir no app real) | **Reproduzido:** clicar na área vazia de uma faixa (para mover o cursor) desselecionava o clipe, e o painel voltava a "Selecione um clipe". Clicar no clipe, na borda, com duplo clique e em janela pequena (1100×620) **não** reproduziu. **Correção:** clicar no vazio só move o cursor; **Esc** tira a seleção. Teste com o mouse real: clipe → `fundo.mp4`; vazio → continua `fundo.mp4`, cursor em 13 s; Esc → "Selecione um clipe". **Achado extra** (tamanho da janela): em 1100 px a barra do topo escondia "Exportar", ↶ e ↷; agora esses botões ficam fixos à direita. Se o seu caso for outro, envie um vídeo da tela |
+| 5. Item 6 — Tela preta no chroma key | ✅ diagnóstico + aviso | **Causa:** não é defeito do recorte. Sem nada na trilha de baixo, a área recortada fica transparente e mostra o fundo preto, no preview **e** na exportação (as duas iguais). Com uma imagem embaixo, os dois mostram a imagem. Comparações em `evidencias/fase1/chroma_*`. **Na interface:** aviso "Nada embaixo deste clipe…" quando não há fundo, e botão "Mover este clipe para uma trilha nova acima" (testado com o mouse; Undo testado). **Observação:** o vermelho de teste saiu um pouco mais alaranjado no preview que na exportação, por causa da conversão de cor do navegador num vídeo sem informação de cor. Conferir com um vídeo real (ver `TESTES_MANUAIS.md`) |
+| 6. Item 9 — Remover da biblioteca | ✅ (falta conferir no app real) | Seleção de vários arquivos na biblioteca (clique, Ctrl+clique, Shift+clique, Ctrl+A, Esc). Botão "🗑 Remover (n)" e tecla Delete (que **não** apaga o clipe selecionado na timeline). Se houver clipes usando os arquivos, aparece a pergunta "N clipe(s) da timeline usam… O arquivo no computador NÃO é apagado, e Ctrl+Z desfaz", com os botões "Remover arquivo(s) e clipes" / "Cancelar". Nunca apaga o arquivo do disco (só a referência no projeto). Testes: 4 do modelo (inclusive multicâmera e Undo/Redo) + salvar/reabrir. Teste com o mouse real: Ctrl+clique em 2 arquivos → "Remover (2)" → confirmação → 2 arquivos e 2 clipes saem, título e legenda ficam → **Ctrl+Z restaura tudo**. A seleção múltipla da biblioteca (parte do item 4) foi antecipada porque o item 9 pede remover vários |
+| 7. Divisão sem mudar comportamento | ✅ | `Properties.tsx` (317 linhas) → só monta as seções de `props/common.tsx`, `props/VisualSections.tsx` (visual) e `props/AudioSection.tsx` (audio). `export.rs` (700 linhas) → `export/mod.rs` (montagem, Principal), `export/audio.rs` (audio), `export/video.rs` e `export/text.rs` (visual); os blocos foram movidos por script, sem reescrever. **Prova:** os 19 snapshots do painel e os 4 golden files do FFmpeg ficaram **idênticos**, sem atualizar nenhuma referência; E4 (exportação real com todos os recursos) e E5 passaram; build sem avisos |
+| 8. Undo por gesto | ✅ | Um movimento de slider = um passo. Testes: 30 mudanças num gesto → 1 passo; dois gestos → 2 passos. Mouse real: arrastei "Brilho" de 0 a 43 e **um** Ctrl+Z voltou a 0 |
+| 9. Salvamento automático | ✅ (falta o teste de matar o app real) | A cada 60 s, se houver mudança, grava `<projeto>.mev.autosave` (ou `sem-titulo.mev.autosave` na pasta do app). Ao abrir, se a cópia for mais nova, pergunta "Recuperar / Descartar a cópia". Salvar de verdade apaga a cópia. O comando Rust só apaga arquivos `*.mev.autosave` (teste prova que recusa apagar o `.mev`). Testes: caminho, nome preservado, regra de "mais nova" |
+| 10. Exportação completa | ✅ (falta cancelar no app real) | Qualidade Alta/Média/Leve (MP4: CRF 18/23/28; WebM: 31/36/42) e formatos MP4 (H.264+AAC) e WebM (VP9+Opus). Sem escolha = CRF 20 (golden files idênticos). **Bug corrigido:** no Windows, cancelar aparecia como "O FFmpeg falhou" (código 1); agora "Exportação cancelada". Cancelar ou falhar **apaga o arquivo incompleto**. **Botão Exportar testado:** escolhi Leve + WebM com o mouse, o botão enviou o job (1080×1920, 30 fps, `meu video.webm`) e o mesmo job exportado pelo Rust gerou VP9+Opus 1080×1920 6 s; preview × quadro: ≤ 1,2%. Testes Rust: exportação real WebM e MP4 conferida com ffprobe |
+| 11. Proxy | ✅ (falta conferir no app real) | Vídeos maiores que 1920×1080 ganham uma cópia 540p no cache do app (`proxy.rs`). O preview usa a cópia e a exportação sempre o original. A cópia fica fora do projeto: não vai no `.mev` nem no Undo. Selo "proxy…" / "proxy" na biblioteca. Teste Rust: 4K → 960×540; HD não gera; reaproveita; original intacto. **Medição** (4K de 1,3 GB, 8 s, 2 rodadas): pular para o meio **3.277–3.545 ms → 25–44 ms**; reprodução **26,6–27 → 30,2 fps**, sem quadros perdidos |
+| 12. Erros claros | ✅ | Disco cheio, sem permissão/arquivo aberto, mídia não encontrada, mídia corrompida e codificador ausente viram mensagens em português, com 4 linhas do log como "Detalhes técnicos". Teste Rust para cada caso |
+| 13. Esconder a IA | ✅ (falta conferir no app real) | Botão "🤖 IA" no topo, salvo neste computador. Escondida, o painel nem é montado (nada da IA roda) e o preview ganha o espaço. Mouse real: clique → painel some, preview 304 → 564 px; reabrir → continua escondida |
+| 14. Item 7 — antivírus (investigação) | ✅ relatório em `docs/ANTIVIRUS.md` | O que o instalador inclui e de onde vem; **tudo sem assinatura digital** (conferido com `Get-AuthenticodeSignature`); SHA-256 publicados pelo GitHub e comando `Get-FileHash` para conferir. **Ponto fraco:** o workflow baixa FFmpeg/Whisper/yt-dlp em `latest`, sem fixar versão nem conferir hash. Opções e custos de assinatura (grátis: SignPath, que exige licença open source). **Não concluí que é falso positivo:** falta o nome da detecção e o arquivo. Nada enviado a serviços externos; publicação não alterada |
+| 15. Licenças | ✅ relatório em `docs/LICENCAS.md` | FFmpeg distribuído é **GPL-3.0** (exige texto da licença e oferta do código-fonte); whisper.cpp e modelo MIT; yt-dlp Unlicense; 480 crates Rust permissivas (7 MPL-2.0, nenhuma GPL-only); npm MIT/Apache. **O projeto não tem licença**; nenhuma foi escolhida |
+| 16. README | ✅ | Instalador do Windows na tabela de downloads, com o aviso de falta de assinatura e a conferência do hash antes de "Executar assim mesmo" |
+| Item 12 — menu do navegador | ✅ (falta conferir no app real) | `src/browserGuards.ts`, ligado no início do app: o menu padrão do botão direito (Voltar, Atualizar, Salvar como, Imprimir…) fica desligado, exceto em campos de texto (copiar/colar); Ctrl+P, Ctrl+R, Ctrl+Shift+R e F5 bloqueados. 4 testes (inclusive "não bloqueia Ctrl+S/Z/Y/C/V nem S/Espaço/Delete"). Mouse e teclado reais no navegador: botão direito na timeline, no preview e nos painéis → bloqueado; no campo da chave → liberado; Ctrl+P/Ctrl+R/F5 → bloqueados e a página não recarregou |
+| 18. Medições | parcial | Exportação de 30 s com 50 clipes: o ffprobe era chamado 1× por clipe (63 ms cada); agora 1× por arquivo. Antes **8,8/10,1 s** → depois **6,4/5,3 s** (mesmas condições, 2 rodadas); 1 clipe sem mudança. Golden igual. **Medição do preview com 1/5/20 clipes: inválida** (painel do navegador escondido) → `TESTES_MANUAIS.md` item 11 |
+| 17. Atualizador (opção A) | **pendente** | Não iniciado. Precisa: (1) você gerar a chave de assinatura (seção 8 do PLAN); (2) aprovar o plugin oficial `process`. Teste de atualização antiga → nova ainda não feito |
+| 3. Preview vertical | ✅ (falta conferir no app real) | **Antes:** num projeto vertical, título 27%, legenda 31% e PiP 20% com tamanho errado; achado extra: em janela larga, nem o 16:9 mantinha a proporção (tela de 1003×540). **Depois:** diferença máxima de 1,20% no vertical e 1,08% no 16:9 (critério ≤ 2%). Imagens em `evidencias/fase1/`. Novo: seletor de formato no topo (16:9, 9:16, 1:1, 4:5), com Undo e salvo no projeto; exportação nas resoluções da proporção do projeto; quadro a quadro no FPS do projeto |
 
 ## Resumo
 
@@ -144,3 +199,45 @@ Muitos PARCIAL viram PRONTA só com o teste pelo caminho real (botão Exportar, 
 2. **Não há testes de TypeScript.** Será resolvido com o Vitest (aprovado).
 3. **O preview re-renderiza o app inteiro a cada quadro** (ainda não medido).
 4. **A exportação faz um `overlay` por clipe sobre a duração toda e um `ffprobe` por clipe** (ainda não medido).
+
+
+## Fases 2 e 3 — correções da lista de 28/11 (29/11)
+
+O usuário pediu para começar as correções que faltavam sem esperar o teste da Fase 1 ("Sim, começa agora").
+
+| Item | O que foi feito | Prova |
+|---|---|---|
+| 2. Mudar de faixa | Arrastar um clipe para outra faixa do mesmo tipo (vídeo↔vídeo, áudio↔áudio, texto↔texto/legenda), junto com o tempo, num passo de desfazer. `model/edit.ts: moveClips, canMoveToTrack` | `edit.test.ts` (4 testes). **Falta clicar no app real** (TESTES_MANUAIS 15). |
+| 4. Vários de uma vez | Seleção na timeline com Ctrl/Shift+clique e caixa de seleção; mover, apagar, dividir, duplicar e volume em grupo. Biblioteca: arrastar vários. | `edit.test.ts`. Falta o app real (16). |
+| 8. Direto na timeline | Arquivos do Explorer soltos numa faixa entram na biblioteca e na faixa, no ponto do drop, num passo só. | Falta o app real (17): o drop do Windows só existe na janela do app. |
+| 10. Atalhos | Tela "⌨ Atalhos": mudar, trocar em caso de conflito, recusar Ctrl+P/F5/1–4, padrão, salvo no computador. Atalhos não disparam em campos de texto nem em `select`. `model/shortcuts.ts` | `shortcuts.test.ts` (6 testes). Falta o app real (18). |
+| 1. Separar áudio | Cria o clipe de áudio sincronizado (início, corte, velocidade, volume, fades e efeitos de som), deixa o vídeo mudo, liga os dois (`Clip.linkId`): andam juntos ao mover e dividir; dá para desligar. Faixa ocupada → cria outra. | `edit.test.ts` (4 testes); exportação com áudio de vídeo em faixa de áudio já coberta pelo teste completo. Falta o app real (19). |
+| 3. Picos do áudio | Forma de onda (Rust `peaks.rs`, 100 valores/s pelo FFmpeg), marcadores (`Project.markers`), dois cliques marcam o pico mais perto, detecção automática de batidas com sensibilidade, snap nos marcadores. | `edit.test.ts` (4 testes), `peaks::picos_por_bloco_de_10ms`, `peaks::le_picos_de_um_arquivo` (FFmpeg real). Falta o app real (20). |
+| 11. Animações | +4: Pop, Deslizar, Cair, Zoom. A mesma conta no preview (`textAnimState`) e na exportação (`text.rs`). | `edit.test.ts`; `text::todas_as_animacoes_exportam_e_mexem` (FFmpeg real, cada animação muda o quadro na entrada); `golden_args` igual (projetos antigos exportam igual). **Ainda não comparei preview × exportação lado a lado.** |
+
+Ainda **não feito** do item 11: "máquina de escrever" e "palavra por palavra". Precisam do tempo de cada palavra no Whisper e de mudar a exportação (opções no PLAN, tarefa 26); a escolha é do usuário.
+
+Verificação: 94 testes TS (7 arquivos) e 8 testes Rust passando; 4 testes Rust com FFmpeg real passando; `npm run build` limpo. Nada commitado.
+
+
+## Rodada de 29/11 (tarde): teste do usuário e pendências
+
+**Pedidos do teste do usuário (print da timeline):**
+- Mudar de faixa não funcionava com uma faixa de vídeo só: agora, arrastar para uma faixa de outro tipo cria uma faixa nova (`NEW_TRACK`). Dois cliques num clipe levam o cursor até o ponto (Alt+dois cliques num áudio marca o pico).
+- Clipes se sobrepunham: agora o clipe solto empurra os outros (`pushOverlaps`), em cascata, levando junto o áudio ligado; arrastar para o outro lado do vizinho troca de lugar. Vale também para arquivos soltos e duplicados.
+- Menu do botão direito no clipe (ir até o ponto, dividir aqui, separar/desligar áudio, marcador no pico, batidas, faixa nova, selecionar a faixa, duplicar, excluir).
+- Prova: `edit.test.ts` ("teste do usuário", 5 testes). **Falta o usuário conferir no app** (TESTES_MANUAIS 22–25).
+
+**Pendências feitas a pedido ("faz tudo pendente"):**
+- Licença **MIT** escolhida (o usuário pediu "escolhe a melhor"): `LICENSE`, `package.json`, `Cargo.toml`.
+- Licenças de terceiros no instalador: pasta `licencas/` (TERCEIROS.md + MIT) nos recursos do Windows e do Linux; o CI copia a GPL do FFmpeg, grava a versão exata (`FFMPEG-FONTE.txt`), copia a licença do whisper.cpp e deixa de incluir o `SDL2.dll`. **Ainda não rodou no CI** (sem push).
+- `PRIVACIDADE.md`, seções "Licença", "Privacidade" e "Code signing policy" no README, aviso de privacidade no painel da IA, guia `docs/SIGNPATH.md`.
+- Item 11 completo: "Máquina de escrever" e "Uma palavra por vez", com o tempo de cada palavra proporcional ao tamanho (mesma conta em `wordPieces` no TS e `word_pieces` no Rust; testes com os mesmos números nos dois lados). Escolhido drawtext por pedaço (opção a), sem depender do Whisper. Destaque karaokê da palavra falada não foi feito.
+- Teste `analisa_video_de_teste` agora gera o próprio vídeo e roda no Windows (passou).
+
+**Não dá para fazer sem o usuário:**
+- Atualizador: falta a chave (o usuário gera com `npx tauri signer generate`). Sem a chave pública o plugin nem inicia.
+- Pedido ao SignPath: conta e formulário são do usuário; precisa de 2FA no GitHub e do push destas mudanças.
+- Push e release: só com autorização.
+
+Verificação: 101 testes TS, 9 testes Rust, 4 testes Rust com FFmpeg real (análise, picos, animações, exportação completa), `npm run build` limpo.

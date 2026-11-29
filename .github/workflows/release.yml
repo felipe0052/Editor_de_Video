@@ -87,7 +87,10 @@ jobs:
           if (-not $w) { throw "whisper-bin-x64.zip não encontrado" }
           Invoke-WebRequest $w.browser_download_url -OutFile dl/whisper.zip
           Expand-Archive dl/whisper.zip dl/whisper -Force
-          Copy-Item dl/whisper/Release/whisper-cli.exe, dl/whisper/Release/*.dll tools/whisper.cpp/build/bin/
+          Copy-Item dl/whisper/Release/whisper-cli.exe tools/whisper.cpp/build/bin/
+          # Só as DLLs que o whisper-cli usa (o SDL2.dll do zip é para outros exemplos)
+          Get-ChildItem dl/whisper/Release/*.dll | Where-Object { $_.Name -notlike "SDL2*" } | Copy-Item -Destination tools/whisper.cpp/build/bin/
+          Invoke-WebRequest "https://raw.githubusercontent.com/ggml-org/whisper.cpp/master/LICENSE" -OutFile licencas/WHISPER-LICENSE.txt
 
           Invoke-WebRequest "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin" -OutFile tools/models/ggml-small.bin
 
@@ -102,6 +105,16 @@ jobs:
           Expand-Archive dl/ffmpeg.zip dl/ffmpeg -Force
           $bin = Get-ChildItem dl/ffmpeg -Recurse -Directory -Filter bin | Select-Object -First 1
           Copy-Item "$($bin.FullName)/ffmpeg.exe", "$($bin.FullName)/ffprobe.exe", "$($bin.FullName)/*.dll" tools/ffmpeg/
+          # GPL: a licença e a versão exata (para quem quiser o código-fonte correspondente)
+          $lic = Get-ChildItem dl/ffmpeg -Recurse -File -Filter LICENSE.txt | Select-Object -First 1
+          if (-not $lic) { throw "LICENSE.txt do FFmpeg não encontrado no zip" }
+          Copy-Item $lic.FullName licencas/FFMPEG-LICENSE.txt
+          Set-Content -Encoding utf8 licencas/FFMPEG-FONTE.txt @(
+            "FFmpeg incluído: $($asset.name)",
+            "Baixado de: $($asset.browser_download_url)",
+            "Scripts de build: https://github.com/FFmpeg-Builds/FFmpeg-Builds",
+            "Código-fonte do FFmpeg: https://git.ffmpeg.org/ffmpeg.git (tag da versão acima)"
+          )
           ./tools/ffmpeg/ffmpeg.exe -hide_banner -filters | Select-String "chromakey|lut3d|perspective|drawtext|loudnorm|afftdn|rgbashift"
 
           Invoke-WebRequest "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile tools/yt-dlp.exe
@@ -147,6 +160,7 @@ jobs:
           cmake -S tools/whisper.cpp -B tools/whisper.cpp/build -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DGGML_NATIVE=OFF
           cmake --build tools/whisper.cpp/build -j "$(nproc)" --target whisper-cli
+          cp tools/whisper.cpp/LICENSE licencas/WHISPER-LICENSE.txt
 
       - name: Baixar modelo do Whisper
         run: |

@@ -1,8 +1,9 @@
 [package]
 name = "tauri-app"
 version = "0.2.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Editor de vídeo pessoal com IA"
+authors = ["Milton Felipe Oliveira Alves"]
+license = "MIT"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

@@ -8,10 +8,11 @@ Feito com **Tauri 2 + React + TypeScript** (interface) e **Rust + FFmpeg** (moto
 
 Entre em **[Releases → última versão](https://github.com/felipe0052/Editor_de_Video/releases/latest)** e baixe um destes arquivos:
 
-| Arquivo | Como usar |
-|---|---|
-| `Editor de Video_x.y.z_amd64.AppImage` | Dê permissão para executar (botão direito → Propriedades → *Permitir executar*) e abra com dois cliques. Antes, instale o FFmpeg: `sudo apt install ffmpeg` |
-| `Editor de Video_x.y.z_amd64.deb` | Rode `sudo apt install ./Editor*.deb`. Isso já instala o FFmpeg, e o app aparece no menu |
+| Arquivo | Sistema | Como usar |
+|---|---|---|
+| `Editor.de.Video_x.y.z_x64-setup.exe` | **Windows 10/11** | Dê dois cliques e siga o instalador (não pede senha de administrador). FFmpeg, Whisper e yt-dlp já vêm dentro. O app ainda **não tem assinatura digital**: o Windows pode avisar "O Windows protegeu o computador". Antes de seguir, confira se o arquivo é o publicado com `Get-FileHash` (veja `docs/ANTIVIRUS.md`); se o hash bater, clique em *Mais informações → Executar assim mesmo* |
+| `Editor de Video_x.y.z_amd64.AppImage` | Linux | Dê permissão para executar (botão direito → Propriedades → *Permitir executar*) e abra com dois cliques. Antes, instale o FFmpeg: `sudo apt install ffmpeg` |
+| `Editor de Video_x.y.z_amd64.deb` | Linux (Ubuntu, Pop!_OS, Debian) | Rode `sudo apt install ./Editor*.deb`. Isso já instala o FFmpeg, e o app aparece no menu |
 
 Na primeira vez, cole uma chave de IA no painel **Assistente IA**: a do **Google Gemini é grátis** (crie em aistudio.google.com) e a do Claude é paga (console.anthropic.com). As legendas (Whisper) funcionam offline e já vêm dentro do executável.
 
@@ -105,3 +106,37 @@ scripts/setup.ps1       prepara uma máquina Windows
    git tag v0.2.0 && git push origin v0.2.0
    ```
 3. O GitHub Actions compila tudo em cerca de 15 minutos e publica os arquivos em **Releases**.
+
+## Licença
+
+O código do Editor de Vídeo é **MIT** ([LICENSE](LICENSE)). Os programas de terceiros que vão no instalador
+(FFmpeg, que é GPL-3.0, whisper.cpp, yt-dlp e outros) têm as próprias licenças: veja
+[licencas/TERCEIROS.md](licencas/TERCEIROS.md). Elas também vão na pasta `licencas` do app instalado.
+
+## Privacidade
+
+O app não tem conta nem coleta dados de uso. Ele só envia algo para fora quando você usa o assistente de IA
+(para a Anthropic ou o Google, com a sua chave) ou cola um link do YouTube. Detalhes em
+[PRIVACIDADE.md](PRIVACIDADE.md).
+
+*This program will not transfer any information to other networked systems unless specifically requested by the user.*
+
+## Code signing policy
+
+> **Situação atual:** os instaladores do Windows **ainda não são assinados**. O projeto vai pedir a assinatura
+> gratuita para código aberto da SignPath Foundation. Quando for aprovado, esta seção passa a dizer:
+> *Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).*
+
+- **Quem assina:** só os instaladores gerados pelo GitHub Actions deste repositório, a partir do código
+  publicado aqui. Nada compilado fora do CI é assinado. Os programas de terceiros (FFmpeg, whisper.cpp,
+  yt-dlp) vão como vieram dos projetos originais e não são assinados com este certificado.
+- **Equipe e papéis:**
+  - Autor (committer) e revisor: [felipe0052](https://github.com/felipe0052)
+  - Aprovador de cada assinatura: [felipe0052](https://github.com/felipe0052)
+  - Mudanças de outras pessoas só entram depois de revisadas por um membro da equipe.
+- **Toda versão** precisa de aprovação manual antes de ser assinada.
+- **Autenticação em dois fatores** é obrigatória no GitHub e no SignPath para quem tem acesso.
+- **Privacidade:** ver [PRIVACIDADE.md](PRIVACIDADE.md).
+- **Desinstalar:** pelo Windows, em Configurações → Aplicativos → Editor de Video → Desinstalar
+  (o instalador cria o desinstalador).
+

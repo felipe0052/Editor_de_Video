@@ -1,37 +1,36 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Clip, Project, emptyProject } from "./types";
-
-interface History {
-  past: Project[];
-  present: Project;
-  future: Project[];
-}
+import { History, historyCommit, historyEndGesture, historyOf, historyRedo, historyUndo } from "./history";
 
 /** Estado do projeto com histórico de desfazer/refazer. */
 export function useProject() {
-  const [h, setH] = useState<History>(() => ({ past: [], present: emptyProject(), future: [] }));
+  const [h, setH] = useState<History>(() => historyOf(emptyProject()));
 
-  const commit = useCallback((fn: (p: Project) => Project) => {
-    setH((s) => {
-      const next = fn(s.present);
-      if (next === s.present) return s;
-      return { past: [...s.past.slice(-99), s.present], present: next, future: [] };
-    });
+  // Gesto: enquanto o mouse está pressionado num slider, as mudanças viram um passo só de Undo
+  const inGesture = useRef(false);
+  useEffect(() => {
+    const isSlider = (t: EventTarget | null) => t instanceof HTMLInputElement && t.type === "range";
+    const down = (e: PointerEvent) => {
+      if (isSlider(e.target)) inGesture.current = true;
+    };
+    const up = () => {
+      if (!inGesture.current) return;
+      inGesture.current = false;
+      setH(historyEndGesture);
+    };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+    };
   }, []);
 
-  const undo = useCallback(() => {
-    setH((s) =>
-      s.past.length
-        ? { past: s.past.slice(0, -1), present: s.past[s.past.length - 1], future: [s.present, ...s.future] }
-        : s,
-    );
-  }, []);
-
-  const redo = useCallback(() => {
-    setH((s) =>
-      s.future.length ? { past: [...s.past, s.present], present: s.future[0], future: s.future.slice(1) } : s,
-    );
-  }, []);
+  const commit = useCallback((fn: (p: Project) => Project) => setH((s) => historyCommit(s, fn, inGesture.current)), []);
+  const undo = useCallback(() => setH((s) => historyUndo(historyEndGesture(s))), []);
+  const redo = useCallback(() => setH((s) => historyRedo(historyEndGesture(s))), []);
 
   const updateClip = useCallback(
     (id: string, patch: Partial<Clip>) =>
@@ -40,7 +39,7 @@ export function useProject() {
   );
 
   /** Troca o projeto inteiro (abrir/novo) e limpa o histórico. */
-  const reset = useCallback((p: Project) => setH({ past: [], present: p, future: [] }), []);
+  const reset = useCallback((p: Project) => setH(historyOf(p)), []);
 
   return {
     project: h.present,

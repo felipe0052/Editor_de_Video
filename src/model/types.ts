@@ -42,6 +42,8 @@ export interface Clip {
   keyframes?: Keyframe[]; // animação (substitui o transform quando existe)
   effects?: Effects;
   audioFx?: AudioFx;
+  /** Clipes com o mesmo linkId andam juntos (ex.: vídeo e o áudio separado dele). */
+  linkId?: string;
 }
 
 /** Ajustes de cor. Todos opcionais; 0 = neutro. */
@@ -138,7 +140,53 @@ export interface TextStyle {
   bold: boolean;
   box: boolean; // faixa escura atrás
   position: "top" | "middle" | "bottom";
-  animation: "none" | "fade" | "rise";
+  animation: TextAnimation;
+}
+
+export type TextAnimation = "none" | "fade" | "rise" | "pop" | "slide" | "drop" | "zoom" | "typewriter" | "word";
+
+/** Nomes das animações de texto e legenda (iguais no preview e na exportação). */
+export const TEXT_ANIMATIONS: Record<TextAnimation, string> = {
+  none: "Nenhuma",
+  fade: "Aparecer suave",
+  rise: "Subir",
+  pop: "Pop (cresce e quica)",
+  slide: "Deslizar da esquerda",
+  drop: "Cair de cima",
+  zoom: "Zoom (encolhe até o lugar)",
+  typewriter: "Máquina de escrever (palavra a palavra)",
+  word: "Uma palavra por vez",
+};
+
+/**
+ * Pedaços do texto no tempo, para "máquina de escrever" e "uma palavra por vez".
+ * A MESMA conta está em src-tauri/src/export/text.rs (word_pieces).
+ * Cada palavra ganha tempo proporcional ao tamanho (letras + 1). Na máquina de escrever o texto cresce
+ * nos primeiros 70% e fica inteiro até o fim; em "uma palavra por vez" a última fica até o fim.
+ */
+export function wordPieces(text: string, start: number, duration: number, anim: TextAnimation): { text: string; start: number; end: number }[] {
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length <= 1 || (anim !== "typewriter" && anim !== "word")) return [{ text, start, end: start + duration }];
+  const span = anim === "typewriter" ? duration * 0.7 : duration;
+  const weights = words.map((w) => [...w].length + 1);
+  const total = weights.reduce((a, b) => a + b, 0);
+  let acc = 0;
+  const starts = weights.map((w) => {
+    const st = start + (span * acc) / total;
+    acc += w;
+    return st;
+  });
+  return words.map((w, i) => ({
+    text: anim === "typewriter" ? words.slice(0, i + 1).join(" ") : w,
+    start: starts[i],
+    end: i + 1 < words.length ? starts[i + 1] : start + duration,
+  }));
+}
+
+/** O texto que aparece no tempo t (para máquina de escrever e palavra por vez). */
+export function visibleText(text: string, start: number, duration: number, anim: TextAnimation, t: number): string {
+  const pieces = wordPieces(text, start, duration, anim);
+  return (pieces.find((p) => t >= p.start && t < p.end) ?? pieces[t < start ? 0 : pieces.length - 1]).text;
 }
 
 /** Estilos padrão: títulos (trilha Texto) e legendas (trilha Legendas). */
@@ -152,6 +200,34 @@ export function resolveStyle(c: Clip): TextStyle {
 
 /** Tempo de animação de entrada/saída dos textos (s). */
 export const TEXT_ANIM = 0.35;
+
+/**
+ * Estado da animação de um texto para k = 0..1 (0 = fora da tela, 1 = parado no lugar).
+ * A MESMA conta está na exportação (src-tauri/src/export/text.rs): mudar aqui exige mudar lá.
+ * dx: deslocamento em fração da largura do quadro; dy: em fração da altura; rise: em fração da altura do texto.
+ */
+export function textAnimState(a: TextAnimation, k: number): { opacity: number; scale: number; dx: number; dy: number; rise: number } {
+  const e = 1 - (1 - k) ** 2; // desacelera no fim
+  const base = { opacity: k, scale: 1, dx: 0, dy: 0, rise: 0 };
+  switch (a) {
+    case "none":
+    case "typewriter":
+    case "word":
+      return { ...base, opacity: 1 };
+    case "rise":
+      return { ...base, rise: (1 - k) * 0.4 };
+    case "pop":
+      return { ...base, opacity: Math.min(1, 2 * k), scale: Math.max(0.05, 1 + 2.70158 * (k - 1) ** 3 + 1.70158 * (k - 1) ** 2) };
+    case "slide":
+      return { ...base, dx: (e - 1) * 0.6 };
+    case "drop":
+      return { ...base, dy: (e - 1) * 0.15 };
+    case "zoom":
+      return { ...base, scale: 1 + 0.6 * (1 - e) };
+    default:
+      return base;
+  }
+}
 
 export interface Track {
   id: string;
@@ -172,6 +248,45 @@ export interface Project {
   clips: Clip[];
   normalize?: boolean; // master: normaliza o volume final (-14 LUFS, padrão das redes)
   multicam?: Multicam;
+  /** Formato do vídeo (proporção, resolução e quadros por segundo). Ausente = 1920×1080 a 30 fps. */
+  format?: ProjectFormat;
+  /** Marcadores de tempo (manuais ou picos do áudio). Os clipes encaixam neles. */
+  markers?: Marker[];
+}
+
+export interface Marker {
+  id: string;
+  t: number; // segundos na timeline
+  label?: string;
+}
+
+export interface ProjectFormat {
+  width: number;
+  height: number;
+  fps: number;
+}
+
+export const DEFAULT_FORMAT: ProjectFormat = { width: 1920, height: 1080, fps: 30 };
+
+/** Formatos prontos para escolher no topo. */
+export const FORMAT_PRESETS: { name: string; width: number; height: number }[] = [
+  { name: "16:9 (YouTube)", width: 1920, height: 1080 },
+  { name: "9:16 (Reels, TikTok, Shorts)", width: 1080, height: 1920 },
+  { name: "1:1 (quadrado)", width: 1080, height: 1080 },
+  { name: "4:5 (feed do Instagram)", width: 1080, height: 1350 },
+];
+
+export const projectFormat = (p: Project): ProjectFormat => ({ ...DEFAULT_FORMAT, ...p.format });
+
+/** Opções de resolução de exportação mantendo a proporção do projeto (lado menor 1080 e 720). */
+export function exportSizes(f: ProjectFormat): { label: string; width: number; height: number }[] {
+  const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+  return [1080, 720].map((short) => {
+    const k = short / Math.min(f.width, f.height);
+    const width = even(f.width * k);
+    const height = even(f.height * k);
+    return { label: `${width}×${height}${short === 1080 ? " (Full HD)" : " (HD)"}`, width, height };
+  });
 }
 
 /** Grupo multicâmera: ângulos sincronizados; a edição é feita trocando o ângulo na trilha principal. */
@@ -227,6 +342,45 @@ export function addTrack(p: Project, kind: "video" | "audio"): Project {
   return { ...p, tracks };
 }
 
+/** Existe algum clipe visível numa trilha de vídeo ABAIXO deste, no mesmo intervalo de tempo? */
+export function hasVisualBelow(p: Project, c: Clip): boolean {
+  const layers = videoLayers(p);
+  const mine = layers.findIndex((t) => t.id === c.trackId);
+  if (mine <= 0) return false;
+  const below = new Set(layers.slice(0, mine).filter((t) => !t.hidden).map((t) => t.id));
+  return p.clips.some((o) => below.has(o.trackId) && o.mediaId && o.start < c.start + c.duration && o.start + o.duration > c.start);
+}
+
+/** Cria uma trilha de vídeo por cima de todas e move o clipe para ela (abre espaço para um fundo embaixo). */
+export function moveClipToNewTopTrack(p: Project, clipId: string): Project {
+  const q = addTrack(p, "video");
+  const top = q.tracks.find((t) => t.kind === "video")!; // addTrack põe a nova trilha de vídeo no topo
+  return { ...q, clips: q.clips.map((c) => (c.id === clipId ? { ...c, trackId: top.id } : c)) };
+}
+
+/** Clipes da timeline que usam alguma destas mídias. */
+export const clipsUsingMedia = (p: Project, mediaIds: string[]) => p.clips.filter((c) => c.mediaId && mediaIds.includes(c.mediaId));
+
+/**
+ * Tira mídias do projeto (e os clipes que as usam). Só mexe no projeto: o arquivo no computador
+ * nunca é apagado. Ângulos da multicâmera com essas mídias saem do grupo; com menos de 2, o grupo acaba.
+ */
+export function removeMedia(p: Project, mediaIds: string[]): Project {
+  const gone = new Set(mediaIds);
+  if (!p.media.some((m) => gone.has(m.id))) return p;
+  let multicam = p.multicam;
+  if (multicam) {
+    const angles = multicam.angles.filter((a) => !gone.has(a.mediaId));
+    multicam = angles.length >= 2 ? { ...multicam, angles } : undefined;
+  }
+  return {
+    ...p,
+    media: p.media.filter((m) => !gone.has(m.id)),
+    clips: p.clips.filter((c) => !c.mediaId || !gone.has(c.mediaId)),
+    multicam,
+  };
+}
+
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
 export const emptyProject = (): Project => ({
@@ -244,9 +398,9 @@ export const emptyProject = (): Project => ({
 export const projectDuration = (p: Project) =>
   Math.max(30, ...p.clips.map((c) => c.start + c.duration));
 
-export const fmtTime = (s: number) => {
+export const fmtTime = (s: number, fps = 30) => {
   const m = Math.floor(s / 60);
   const sec = Math.floor(s % 60);
-  const f = Math.floor((s % 1) * 30);
+  const f = Math.floor((s % 1) * fps + 1e-6);
   return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}:${String(f).padStart(2, "0")}`;
 };

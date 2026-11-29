@@ -1,0 +1,3 @@
+# Arquivos de referência dos testes: sempre LF (o teste compara byte a byte)
+src-tauri/tests/** text eol=lf
+*.snap text eol=lf

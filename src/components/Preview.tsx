@@ -1,5 +1,5 @@
-import { CSSProperties, useEffect, useRef, useState } from "react";
-import { Clip, MediaItem, Project, TEXT_ANIM, fmtTime, isSubTrack, resolveStyle, trackMix, videoLayers } from "../model/types";
+import { CSSProperties, useEffect, useMemo, useRef, useState } from "react";
+import { Clip, MediaItem, Project, TEXT_ANIM, fmtTime, isSubTrack, projectFormat, resolveStyle, textAnimState, trackMix, visibleText, videoLayers } from "../model/types";
 import { ClipFilter, EffectOverlays, layerCss, mediaCss, needsFilter } from "./fx";
 import { applyAudio, audioContext, prepareElement } from "./audio";
 
@@ -12,6 +12,8 @@ interface Props {
   onSeek: (t: number) => void;
   /** Painel extra embaixo da tela (ex.: ângulos da multicâmera). */
   below?: React.ReactNode;
+  /** Cópias leves (proxy) por caminho do original: o preview usa a cópia; a exportação, sempre o original. */
+  proxies?: Record<string, string>;
 }
 
 const activeAt = (clips: Clip[], trackId: string, t: number) =>
@@ -84,15 +86,22 @@ function textStyle(c: Clip, t: number): CSSProperties {
   const s = resolveStyle(c);
   const end = c.start + c.duration;
   const k = s.animation === "none" ? 1 : Math.max(0, Math.min(1, (t - c.start) / TEXT_ANIM, (end - t) / TEXT_ANIM));
+  const a = textAnimState(s.animation, k);
   const pos: CSSProperties =
     s.position === "top" ? { top: "6%" } : s.position === "middle" ? { top: "50%", translate: "0 -50%" } : { bottom: isSubTrack(c.trackId) ? "4%" : "12%" };
+  const moves: string[] = [];
+  if (a.dx || a.dy) moves.push(`translate(${a.dx * 100}cqw, ${a.dy * 100}cqh)`);
+  if (a.rise) moves.push(`translateY(${a.rise * 100}%)`);
+  if (a.scale !== 1) moves.push(`scale(${a.scale})`);
   return {
     ...pos,
     fontSize: `${s.size}cqh`,
     color: s.color,
     fontWeight: s.bold ? 700 : 400,
-    opacity: k,
-    transform: s.animation === "rise" ? `translateY(${(1 - k) * 40}%)` : undefined,
+    opacity: a.opacity,
+    transform: moves.length ? moves.join(" ") : undefined,
+    // Cresce/encolhe a partir da mesma borda que a exportação usa (texto embaixo cresce para cima)
+    transformOrigin: s.position === "top" ? "50% 0" : s.position === "middle" ? "50% 50%" : "50% 100%",
   };
 }
 
@@ -158,18 +167,31 @@ function AudioLayer({ project, trackId, time, playing }: { project: Project; tra
   return <audio ref={ref} />;
 }
 
-export function Preview({ project, time, playing, duration, onTogglePlay, onSeek, below }: Props) {
-  const screen = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ w: 640, h: 360 });
+export function Preview({ project: original, time, playing, duration, onTogglePlay, onSeek, below, proxies }: Props) {
+  // Só o preview enxerga o proxy (troca a URL da mídia); o projeto em si não muda
+  const project = useMemo(
+    () => (proxies && original.media.some((m) => proxies[m.path]) ? { ...original, media: original.media.map((m) => (proxies[m.path] ? { ...m, url: proxies[m.path] } : m)) } : original),
+    [original, proxies],
+  );
+  const area = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState({ w: 640, h: 360 }); // espaço disponível para a tela
   const [bypass, setBypass] = useState(false);
+  const fmt = projectFormat(project);
 
   useEffect(() => {
-    const el = screen.current;
+    const el = area.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  // A tela tem exatamente a proporção do projeto e cabe inteira na área (igual ao vídeo exportado)
+  const k = Math.min(box.w / fmt.width, box.h / fmt.height);
+  const size = { w: Math.max(1, Math.floor(fmt.width * k)), h: Math.max(1, Math.floor(fmt.height * k)) };
+  // Quadro a quadro no FPS do projeto, alinhado à grade de quadros
+  const frame = Math.round(time * fmt.fps);
+  const stepTo = (n: number) => onSeek(Math.max(0, n / fmt.fps));
 
   const layers = videoLayers(project).filter((t) => !t.hidden);
   const audioTracks = project.tracks.filter((t) => t.kind === "audio");
@@ -181,7 +203,8 @@ export function Preview({ project, time, playing, duration, onTogglePlay, onSeek
 
   return (
     <section className="panel preview">
-      <div className="screen" ref={screen}>
+      <div className="screen-area" ref={area}>
+      <div className="screen" style={{ width: size.w, height: size.h, "--u": `${size.h / fmt.height}px` } as CSSProperties} data-format={`${fmt.width}x${fmt.height}`}>
         {layers.map((t) => (
           <div className="layer" key={t.id}>
             <VideoLayer project={project} trackId={t.id} time={time} playing={playing} bypass={bypass} size={size} />
@@ -192,7 +215,7 @@ export function Preview({ project, time, playing, duration, onTogglePlay, onSeek
           const s = resolveStyle(c);
           return (
             <div key={c.id} className="overlay-text" style={textStyle(c, time)}>
-              <span className={s.box ? "boxed" : "outlined"}>{c.text}</span>
+              <span className={s.box ? "boxed" : "outlined"}>{visibleText(c.text ?? "", c.start, c.duration, s.animation, time)}</span>
             </div>
           );
         })}
@@ -201,15 +224,16 @@ export function Preview({ project, time, playing, duration, onTogglePlay, onSeek
         ))}
         {bypass && <div className="compare-badge">ANTES</div>}
       </div>
+      </div>
       <div className="transport">
         <button onClick={() => onSeek(0)} title="Início">⏮</button>
-        <button onClick={() => onSeek(Math.max(0, time - 1 / 30))} title="Quadro anterior">◀</button>
+        <button onClick={() => stepTo(frame - 1)} title="Quadro anterior">◀</button>
         <button className="play" onClick={onTogglePlay} title="Play/Pause (Espaço)">
           {playing ? "⏸" : "▶"}
         </button>
-        <button onClick={() => onSeek(time + 1 / 30)} title="Próximo quadro">▶</button>
+        <button onClick={() => stepTo(frame + 1)} title="Próximo quadro">▶</button>
         <span className="tc">
-          {fmtTime(time)} / {fmtTime(duration)}
+          {fmtTime(time, fmt.fps)} / {fmtTime(duration, fmt.fps)}
         </span>
         {hasLooks && (
           <button

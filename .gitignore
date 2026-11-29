@@ -30,3 +30,8 @@ src-tauri/gen/schemas
 # Ferramentas grandes (recriadas pelo scripts/setup.sh)
 tools/
 *.tmp
+
+# Chaves de assinatura e cópias de salvamento automático: nunca vão para o git
+*.key
+*.key.pub.bak
+*.mev.autosave

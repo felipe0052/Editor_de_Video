@@ -1,4 +1,4 @@
-import { Clip, MediaItem, TRANSITION_NAMES, TextStyle, TransitionType, resolveStyle } from "../model/types";
+import { Clip, MediaItem, TEXT_ANIMATIONS, TRANSITION_NAMES, TextStyle, TransitionType, resolveStyle } from "../model/types";
 
 interface Props {
   clip: Clip;
@@ -83,9 +83,9 @@ export function TextStyleControls({ clip, onChange }: Props) {
       <label className="field">
         <span>Animação</span>
         <select value={s.animation} onChange={(e) => set({ animation: e.target.value as TextStyle["animation"] })}>
-          <option value="none">Nenhuma</option>
-          <option value="fade">Aparecer suave</option>
-          <option value="rise">Subir</option>
+          {(Object.keys(TEXT_ANIMATIONS) as TextStyle["animation"][]).map((k) => (
+            <option key={k} value={k}>{TEXT_ANIMATIONS[k]}</option>
+          ))}
         </select>
       </label>
       <div className="ai-row checks">
