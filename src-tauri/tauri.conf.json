@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Editor de Video",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "identifier": "com.milton.editorvideo",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -58,7 +58,7 @@
   "mainBinaryName": "editor-de-video",
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIyNjE0MUY4ODAwRUU4M0UKUldRKzZBNkErRUZoc3FZRHdhdmRzM1dsK2ordmwvcDFITUlVQkgvSFZzdzU0eWhraEpvM09GM0IK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ1MDhEOUVBN0NDQTAwN0UKUldSK0FNcDg2dGtJUlRaYXdmMHd3SEVvK2YxK3dNVm9iNG1jVHNwemk4bWRTZ0xtWEJ6eDhkTVcK",
       "endpoints": ["https://github.com/felipe0052/Editor_de_Video/releases/latest/download/latest.json"],
       "windows": { "installMode": "passive" }
     }
