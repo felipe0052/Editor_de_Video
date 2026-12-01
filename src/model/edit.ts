@@ -2,7 +2,7 @@
  * Operações de edição da timeline (Fase 2 e 3). Funções puras: recebem o projeto e devolvem outro,
  * sem React, para dar para testar. Nenhuma delas mexe nos arquivos do computador.
  */
-import { Clip, Marker, Project, Track, addTrack, uid } from "./types";
+import { Clip, IDENTITY, Keyframe, Marker, Project, Track, addTrack, transformAt, uid } from "./types";
 
 const trackOf = (p: Project, id: string) => p.tracks.find((t) => t.id === id);
 
@@ -103,6 +103,34 @@ export function deleteClips(p: Project, ids: string[]): Project {
 export function patchClips(p: Project, ids: string[], patch: Partial<Clip>): Project {
   const set = new Set(ids);
   return { ...p, clips: p.clips.map((c) => (set.has(c.id) ? { ...c, ...patch } : c)) };
+}
+
+export const ZOOM_MIN = 0.1;
+export const ZOOM_MAX = 4;
+
+/**
+ * Aproxima ou afasta a imagem dos clipes de vídeo/imagem indicados (atalhos + e -).
+ * `factor` multiplica o zoom atual; "reset" volta a 100%. Clipes de áudio e texto ficam iguais.
+ * Com keyframes, muda o keyframe no tempo t (ou cria um ali), como o controle de Zoom faz.
+ */
+export function zoomClips(p: Project, ids: string[], factor: number | "reset", t: number): Project {
+  const set = new Set(ids);
+  const next = (s: number) => (factor === "reset" ? 1 : Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, s * factor)) * 100) / 100);
+  return {
+    ...p,
+    clips: p.clips.map((c) => {
+      if (!set.has(c.id) || !c.mediaId || trackOf(p, c.trackId)?.kind !== "video") return c;
+      if (!c.keyframes?.length) {
+        const tr = { ...IDENTITY, ...c.transform };
+        return { ...c, transform: { ...tr, scale: next(tr.scale) } };
+      }
+      const local = Math.round(Math.max(0, Math.min(c.duration, t - c.start)) * 100) / 100;
+      const cur = transformAt(c, c.start + local);
+      const k: Keyframe = { x: cur.x, y: cur.y, rotation: cur.rotation, opacity: cur.opacity, scale: next(cur.scale), t: local };
+      const ks = c.keyframes.filter((x) => Math.abs(x.t - local) >= 0.04);
+      return { ...c, keyframes: [...ks, k].sort((a, b) => a.t - b.t) };
+    }),
+  };
 }
 
 /**

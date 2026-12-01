@@ -22,6 +22,14 @@ export function channelGains(c: Clip): [number, number, number] {
 export const hasGrade = (c: Clip) =>
   [c.color?.lift, c.color?.gamma, c.color?.gain].some((v, i) => v && v.some((x) => Math.abs(x - (i === 0 ? 0 : 1)) > 1e-3));
 
+/** Canal a limpar do reflexo da tela (igual a `despill_type` em src-tauri/src/export/video.rs). */
+export function despillChannel(color: string): "green" | "blue" | null {
+  const [r, g, b] = hex(color);
+  if (g > r && g >= b) return "green";
+  if (b > r && b > g) return "blue";
+  return null;
+}
+
 /** Filtro SVG do clipe. `width` = largura na tela (px), para os deslocamentos do RGB split. */
 export function ClipFilter({ c, id, width }: { c: Clip; id: string; width: number }) {
   const col = c.color ?? {};
@@ -45,9 +53,31 @@ export function ClipFilter({ c, id, width }: { c: Clip; id: string; width: numbe
   }
   const split = (fx.rgbSplit ?? 0) * 0.008 * width;
   const sharp = (fx.sharpen ?? 0) * 0.6;
+  // Tira o reflexo da tela: o canal da cor-chave não passa da média dos outros dois (= despill do FFmpeg)
+  const spill = c.chroma ? despillChannel(c.chroma.color) : null;
+  const avg =
+    spill === "green" ? "1 0 0 0 0  0.5 0 0.5 0 0  0 0 1 0 0  0 0 0 1 0" : spill === "blue" ? "1 0 0 0 0  0 1 0 0 0  0.5 0.5 0 0 0  0 0 0 1 0" : null;
+  // Recortar borda: pixels de um quadro de 1920 de largura, convertidos para a tela
+  const erode = c.chroma?.edge ? (c.chroma.edge * width) / 1920 : 0;
   return (
     <filter id={id} colorInterpolationFilters="sRGB" x="0" y="0" width="100%" height="100%">
-      {chroma ? <feColorMatrix type="matrix" values={chroma} result="k" /> : <feOffset dx={0} result="k" />}
+      {chroma ? (
+        <>
+          <feColorMatrix in="SourceGraphic" type="matrix" values={chroma} result="key" />
+          {avg ? (
+            <>
+              <feColorMatrix in="SourceGraphic" type="matrix" values={avg} result="avg" />
+              <feBlend in="SourceGraphic" in2="avg" mode="darken" result="dsp" />
+            </>
+          ) : (
+            <feOffset in="SourceGraphic" dx={0} result="dsp" />
+          )}
+          {erode > 0 ? <feMorphology in="key" operator="erode" radius={erode} result="mask" /> : <feOffset in="key" dx={0} result="mask" />}
+          <feComposite in="dsp" in2="mask" operator="in" result="k" />
+        </>
+      ) : (
+        <feOffset dx={0} result="k" />
+      )}
       <feColorMatrix in="k" type="matrix" values={`${gr} 0 0 0 0  0 ${gg} 0 0 0  0 0 ${gb} 0 0  0 0 0 1 0`} result="wb" />
       <feComponentTransfer in="wb" result="con">
         <feFuncR type="linear" slope={con} intercept={0.5 - 0.5 * con} />

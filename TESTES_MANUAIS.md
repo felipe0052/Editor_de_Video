@@ -33,3 +33,9 @@ O que eu não consigo testar daqui (não controlo a janela do app real). Rode `n
 23. **Dois cliques:** dois cliques em qualquer ponto de um clipe → o cursor vai para lá. (Alt + dois cliques num áudio = marcador no pico.)
 24. **Empurrar:** arraste um vídeo para cima de outro → o outro é empurrado para depois, sem ficar por baixo. Arraste para o outro lado do vizinho → trocam de lugar.
 25. **Botão direito num clipe:** menu com Ir até este ponto, Dividir aqui, Separar áudio, Desligar, Marcador no pico, Marcar batidas, Mover para faixa nova, Selecionar a faixa, Duplicar, Excluir.
+
+## Ajustes do seu teste (30/11)
+
+26. **Zoom no vídeo pelo teclado:** clique num vídeo na timeline e aperte **+** (aproxima 10%), **−** (afasta) e **0** (volta a 100%). Sem nada selecionado, vale para o vídeo de cima no cursor. Para escolher a parte que aparece, use Posição X/Y em "📐 Posição e animação". Ctrl+Z desfaz.
+27. **Zoom da timeline:** **Ctrl +** e **Ctrl −**, **Ctrl + rodinha do mouse** em cima da timeline, ou os botões − e + ao lado do controle Zoom. O cursor (agulha) fica no mesmo lugar da tela.
+28. **Borda verde do chroma key:** com "Remover cor de fundo" ligado, o contorno verde em volta da pessoa some (fica da cor dela). Se ainda sobrar um contorno, aumente **"Recortar borda"**. Exporte e confira que fica igual ao preview.

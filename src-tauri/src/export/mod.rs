@@ -49,6 +49,9 @@ pub struct ExportChroma {
     color: String,
     similarity: f64,
     blend: f64,
+    /// Recorte da borda, em pixels de um quadro de 1920 de largura (0 = sem recorte).
+    #[serde(default)]
+    edge: f64,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -390,6 +393,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn chroma_despill_e_recorte() {
+        assert_eq!(video::despill_type("#00ff00"), Some("green"));
+        assert_eq!(video::despill_type("#2f9e44"), Some("green"));
+        assert_eq!(video::despill_type("#0047bb"), Some("blue"));
+        assert_eq!(video::despill_type("#ff00ff"), None);
+        assert_eq!(video::edge_passes(0.0, 1920), 0);
+        assert_eq!(video::edge_passes(2.0, 1920), 2);
+        assert_eq!(video::edge_passes(1.0, 1280), 1);
+        assert_eq!(video::edge_passes(3.0, 640), 1);
+        assert_eq!(video::edge_passes(500.0, 1920), 12);
+    }
+
+    /// Pixel (r, g, b) do clipe com chroma em cima de um fundo azul.
+    fn pixel_chroma(edge: f64, at: (usize, usize)) -> [u8; 3] {
+        let d = std::env::temp_dir().join("editor_teste_chroma");
+        std::fs::create_dir_all(&d).unwrap();
+        let src = d.join("borda.mp4").to_string_lossy().into_owned();
+        // Fundo verde; pessoa cinza com contorno esverdeado de 6 px (o "vazamento" da tela)
+        gera(&["-f", "lavfi", "-i", "color=c=0x00ff00:s=320x180:r=30:d=1", "-vf",
+            "drawbox=x=100:y=40:w=120:h=100:c=0x70b070:t=fill,drawbox=x=106:y=46:w=108:h=88:c=0x808080:t=fill",
+            "-pix_fmt", "yuv444p", &src]);
+        let mut c = clip("video", Some(&src), None, 0.0, 0.0, 1.0, 1.0);
+        c.brightness = 0.0;
+        c.chroma = Some(ExportChroma { color: "#00ff00".into(), similarity: 0.15, blend: 0.1, edge });
+        let (v, _) = video::video_filter(&c, 0, 0, 320, 180, 30, 0.0, 0.0, 0.0, 0.0).unwrap();
+        let f = format!("{v};color=c=blue:s=320x180:r=30:d=1[bg];[bg][v0]overlay=shortest=1,format=rgb24[o]");
+        let out = command("ffmpeg").args(["-v", "error", "-i", &src, "-filter_complex", &f, "-map", "[o]", "-frames:v", "1", "-f", "rawvideo", "-"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let i = (at.1 * 320 + at.0) * 3;
+        [out.stdout[i], out.stdout[i + 1], out.stdout[i + 2]]
+    }
+
+    /// Rodar com: cargo test --lib chroma -- --ignored --nocapture
+    #[test]
+    #[ignore = "precisa do FFmpeg instalado"]
+    fn chroma_tira_a_borda_verde() {
+        // Contorno (x=102): antes ficava verde; agora o verde não passa dos outros canais
+        let [r, g, b] = pixel_chroma(0.0, (102, 90));
+        println!("contorno sem recorte: {r} {g} {b}");
+        assert!(g as i32 <= r.max(b) as i32 + 12, "ainda verde: {r} {g} {b}");
+        // O meio da pessoa continua cinza
+        let [r, g, b] = pixel_chroma(0.0, (160, 90));
+        println!("meio: {r} {g} {b}");
+        assert!((r as i32 - 128).abs() < 16 && (g as i32 - 128).abs() < 16 && (b as i32 - 128).abs() < 16);
+        // Recortando 6 px (36 px num quadro de 1920 → 6 px em 320), o contorno vira fundo (azul)
+        let [r, g, b] = pixel_chroma(36.0, (102, 90));
+        println!("contorno com recorte: {r} {g} {b}");
+        assert!(b > 200 && r < 40 && g < 40, "contorno não foi recortado: {r} {g} {b}");
+    }
+
     fn gera(args: &[&str]) {
         let ok = command("ffmpeg").args(["-v", "error", "-y"]).args(args).status().unwrap().success();
         assert!(ok, "falhou ao gerar mídia de teste: {args:?}");
@@ -426,7 +480,7 @@ mod tests {
                 // Camada de cima: tela verde + keyframes (move, zoom, gira e aparece)
                 ExportClip {
                     layer: 1,
-                    chroma: Some(ExportChroma { color: "#00ff00".into(), similarity: 0.15, blend: 0.1 }),
+                    chroma: Some(ExportChroma { color: "#00ff00".into(), similarity: 0.15, blend: 0.1, edge: 0.0 }),
                     keyframes: vec![tf(0.0, -30.0, 0.3, 0.0, 0.0), tf(1.5, 0.0, 0.6, 20.0, 1.0), tf(4.0, 30.0, 0.4, -10.0, 0.6)],
                     fade_in: Some(0.5),
                     ..clip("video", Some(&p("verde.mp4")), None, 1.0, 0.0, 5.0, 1.0)

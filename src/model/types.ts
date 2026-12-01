@@ -62,6 +62,7 @@ export interface ChromaKey {
   color: string; // #rrggbb
   similarity: number; // 0.01..0.5
   blend: number; // 0..0.5 (bordas suaves)
+  edge?: number; // recortar a borda, em pixels de um quadro de 1920 de largura (0..10)
 }
 
 /** x/y: deslocamento do centro em % do quadro; scale 1 = encaixado; rotation em graus; opacity 0..1. */

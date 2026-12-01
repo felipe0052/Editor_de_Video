@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clip, MediaItem, Project, Track, fmtTime } from "../model/types";
 import { Mode, atLeast } from "../model/mode";
 import { NEW_TRACK, PEAK_RATE, canMoveToTrack, clipsInBox, moveClips, withLinked } from "../model/edit";
@@ -30,7 +30,14 @@ interface Props {
   needPeaks: (path: string) => void;
   /** Opção escolhida no menu do botão direito de um clipe (t = tempo onde clicou). */
   onClipMenu: (action: ClipAction, clipId: string, t: number) => void;
+  /** Zoom da timeline em pixels por segundo (fica no App para os atalhos de teclado mudarem). */
+  pps: number;
+  onPps: (pps: number) => void;
 }
+
+export const PPS_MIN = 5;
+export const PPS_MAX = 200;
+export const clampPps = (v: number) => Math.round(Math.min(PPS_MAX, Math.max(PPS_MIN, v)));
 
 export type ClipAction = "seek" | "split" | "detach" | "unlink" | "duplicate" | "delete" | "peak" | "beats" | "newTrack" | "selectTrack";
 
@@ -70,11 +77,38 @@ function Waveform({ clip, peaks, width }: { clip: Clip; peaks: Uint8Array; width
 
 export function Timeline(props: Props) {
   const { project, time, duration, selectedIds, onSelect, onSeek, onDropMedia, onClipChange, onMoveClips, aiFocusId, mode, onTrackChange, onAddTrack } = props;
-  const [pps, setPps] = useState(40); // pixels por segundo
+  const { pps, onPps: setPps } = props; // pixels por segundo
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
   dragRef.current = drag;
   const scroller = useRef<HTMLDivElement>(null);
+
+  // Ao mudar o zoom, o cursor (agulha) fica no mesmo lugar da tela
+  const lastPps = useRef(pps);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const old = lastPps.current;
+    lastPps.current = pps;
+    if (!el || old === pps) return;
+    const onScreen = time * old - el.scrollLeft;
+    el.scrollLeft = Math.max(0, time * pps - onScreen);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pps]);
+
+  // Ctrl + rodinha do mouse em cima da timeline: zoom
+  const wheelRef = useRef<(e: WheelEvent) => void>(() => {});
+  wheelRef.current = (e: WheelEvent) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    setPps(clampPps(pps * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+  };
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const h = (e: WheelEvent) => wheelRef.current(e);
+    el.addEventListener("wheel", h, { passive: false });
+    return () => el.removeEventListener("wheel", h);
+  }, []);
   const markers = project.markers ?? [];
   // Menu do botão direito
   const [menu, setMenu] = useState<{ x: number; y: number; clipId: string; t: number } | null>(null);
@@ -265,8 +299,10 @@ export function Timeline(props: Props) {
   return (
     <section className={`timeline ${drag?.kind === "move" && drag.moved ? "moving" : ""}`}>
       <div className="tl-toolbar">
-        <span>Zoom</span>
-        <input type="range" min={5} max={200} value={pps} onChange={(e) => setPps(+e.target.value)} />
+        <span title="Também: Ctrl + rodinha do mouse, ou Ctrl + e Ctrl −">Zoom</span>
+        <button className="mini" onClick={() => setPps(clampPps(pps / 1.25))} title="Afastar a timeline (Ctrl −)">−</button>
+        <input type="range" min={PPS_MIN} max={PPS_MAX} value={pps} onChange={(e) => setPps(+e.target.value)} title="Zoom da timeline (Ctrl + rodinha do mouse)" />
+        <button className="mini" onClick={() => setPps(clampPps(pps * 1.25))} title="Aproximar a timeline (Ctrl +)">+</button>
         <button className="mini" onClick={() => props.onMarkerAdd(time)} title="Marcador no cursor (M). Arraste para mover, dois cliques para apagar.">📍 Marcador</button>
         {atLeast(mode, "completo") && (
           <>

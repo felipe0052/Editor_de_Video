@@ -120,7 +120,7 @@ export function ChromaSection({ project, clip, onChange, onCommit }: { project: 
   return (
     <Section title="🟩 Tela verde (chroma key)">
       <label className="checks">
-        <input type="checkbox" checked={!!clip.chroma} onChange={(e) => onChange({ chroma: e.target.checked ? { color: "#00ff00", similarity: 0.15, blend: 0.1 } : undefined })} /> Remover cor de fundo
+        <input type="checkbox" checked={!!clip.chroma} onChange={(e) => onChange({ chroma: e.target.checked ? { color: "#00ff00", similarity: 0.15, blend: 0.1, edge: 1 } : undefined })} /> Remover cor de fundo
       </label>
       {clip.chroma && (
         <>
@@ -130,6 +130,8 @@ export function ChromaSection({ project, clip, onChange, onCommit }: { project: 
           </label>
           <Slider label="Tolerância" value={clip.chroma.similarity} min={0.01} max={0.5} step={0.01} show={(v) => v.toFixed(2)} onChange={(v) => onChange({ chroma: { ...clip.chroma!, similarity: v } })} />
           <Slider label="Suavizar bordas" value={clip.chroma.blend} min={0} max={0.5} step={0.01} show={(v) => v.toFixed(2)} onChange={(v) => onChange({ chroma: { ...clip.chroma!, blend: v } })} />
+          <Slider label="Recortar borda (tira o contorno)" value={clip.chroma.edge ?? 0} min={0} max={10} step={1} show={(v) => (v ? `${v} px` : "não")} onChange={(v) => onChange({ chroma: { ...clip.chroma!, edge: v || undefined } })} />
+          <div className="meta">O reflexo verde/azul na borda já sai sozinho. Se ainda sobrar um contorno, aumente "Recortar borda".</div>
           {hasVisualBelow(project, clip) ? (
             <div className="meta">O fundo novo é o que está nas trilhas de vídeo abaixo desta.</div>
           ) : (

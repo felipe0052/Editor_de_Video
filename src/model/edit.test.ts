@@ -2,8 +2,58 @@ import { describe, expect, it } from "vitest";
 import { Clip, Project, emptyProject, textAnimState, visibleText, wordPieces } from "./types";
 import {
   addMarker, addMarkers, canMoveToTrack, clipsInBox, deleteClips, detachAudio, detectBeats, moveClips, moveMarker,
-  NEW_TRACK, nearestPeak, PEAK_RATE, pushOverlaps, removeMarker, splitClips, unlinkClips, withLinked,
+  NEW_TRACK, nearestPeak, PEAK_RATE, pushOverlaps, removeMarker, splitClips, unlinkClips, withLinked, zoomClips,
 } from "./edit";
+import { DEFAULT_KEYMAP, actionFor, comboOf, prettyCombo } from "./shortcuts";
+
+describe("zoom no vídeo pelo teclado (30/11)", () => {
+  const scale = (p: Project, id: string) => p.clips.find((c) => c.id === id)!.transform?.scale;
+  it("+ aproxima 10%, − afasta, 0 volta para 100%", () => {
+    let p = zoomClips(projeto(), ["v1"], 1.1, 1);
+    expect(scale(p, "v1")).toBe(1.1);
+    p = zoomClips(p, ["v1"], 1.1, 1);
+    expect(scale(p, "v1")).toBe(1.21);
+    p = zoomClips(p, ["v1"], 1 / 1.1, 1);
+    expect(scale(p, "v1")).toBe(1.1);
+    expect(scale(zoomClips(p, ["v1"], "reset", 1), "v1")).toBe(1);
+  });
+  it("não passa de 400% nem fica menor que 10%", () => {
+    let p = projeto();
+    for (let i = 0; i < 40; i++) p = zoomClips(p, ["v1"], 1.1, 0);
+    expect(scale(p, "v1")).toBe(4);
+    for (let i = 0; i < 60; i++) p = zoomClips(p, ["v1"], 1 / 1.1, 0);
+    expect(scale(p, "v1")).toBe(0.1);
+  });
+  it("áudio e texto não mudam; a posição continua a mesma", () => {
+    const p0 = projeto();
+    p0.clips[0] = { ...p0.clips[0], transform: { x: 20, y: -10, scale: 1, rotation: 5, opacity: 0.8 } };
+    const p = zoomClips(p0, ["v1", "musica", "titulo"], 1.1, 0);
+    expect(p.clips[0].transform).toEqual({ x: 20, y: -10, scale: 1.1, rotation: 5, opacity: 0.8 });
+    expect(p.clips.find((c) => c.id === "musica")).toEqual(p0.clips.find((c) => c.id === "musica"));
+    expect(p.clips.find((c) => c.id === "titulo")).toEqual(p0.clips.find((c) => c.id === "titulo"));
+  });
+  it("com keyframes muda (ou cria) o keyframe no cursor", () => {
+    const p0 = projeto();
+    const base = { x: 0, y: 0, rotation: 0, opacity: 1 };
+    p0.clips[0] = { ...p0.clips[0], keyframes: [{ ...base, scale: 1, t: 0 }, { ...base, scale: 2, t: 4 }] };
+    const p = zoomClips(p0, ["v1"], 1.1, 2); // no meio: zoom 1.5 → 1.65
+    expect(p.clips[0].keyframes!.map((k) => [k.t, k.scale])).toEqual([[0, 1], [2, 1.65], [4, 2]]);
+    const q = zoomClips(p, ["v1"], "reset", 4);
+    expect(q.clips[0].keyframes!.map((k) => [k.t, k.scale])).toEqual([[0, 1], [2, 1.65], [4, 1]]);
+  });
+  it("teclas: + (com ou sem Shift, e do teclado numérico), − e 0; Ctrl muda o zoom da timeline", () => {
+    const ev = (key: string, mods: Partial<{ ctrlKey: boolean; shiftKey: boolean }> = {}) => ({ key, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods });
+    expect(actionFor(DEFAULT_KEYMAP, ev("+", { shiftKey: true }))).toBe("zoomIn"); // tecla = com Shift
+    expect(actionFor(DEFAULT_KEYMAP, ev("+"))).toBe("zoomIn"); // teclado numérico
+    expect(actionFor(DEFAULT_KEYMAP, ev("="))).toBe("zoomIn");
+    expect(actionFor(DEFAULT_KEYMAP, ev("-"))).toBe("zoomOut");
+    expect(actionFor(DEFAULT_KEYMAP, ev("0"))).toBe("zoomReset");
+    expect(actionFor(DEFAULT_KEYMAP, ev("+", { ctrlKey: true, shiftKey: true }))).toBe("timelineZoomIn");
+    expect(actionFor(DEFAULT_KEYMAP, ev("-", { ctrlKey: true }))).toBe("timelineZoomOut");
+    expect(comboOf(ev("+", { shiftKey: true }))).toBe("=");
+    expect(prettyCombo("Ctrl+=")).toBe("Ctrl + +");
+  });
+});
 
 const clip = (id: string, trackId: string, start: number, duration: number, extra: Partial<Clip> = {}): Clip => ({
   id, trackId, start, duration, inPoint: 0, speed: 1, volume: 1, brightness: 0, mediaId: "m-video", ...extra,

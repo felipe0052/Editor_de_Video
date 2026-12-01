@@ -1,6 +1,6 @@
 [package]
 name = "tauri-app"
-version = "0.3.2"
+version = "0.3.3"
 description = "Editor de vídeo pessoal com IA"
 authors = ["Milton Felipe Oliveira Alves"]
 license = "MIT"

@@ -13,13 +13,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { MediaLibrary } from "./components/MediaLibrary";
 import { Preview } from "./components/Preview";
 import { Properties } from "./components/Properties";
-import { Timeline } from "./components/Timeline";
+import { Timeline, clampPps } from "./components/Timeline";
 import { AiPanel } from "./components/AiPanel";
 import { ToolOutcome } from "./ai/tools";
 import { ExportDialog } from "./components/ExportDialog";
 import { buildSubtitles, ensureTranscript } from "./ai/subtitles";
 import { listen } from "@tauri-apps/api/event";
-import { NEW_TRACK, addMarker, addMarkers, deleteClips, detachAudio, detectBeats, moveClips, moveMarker, nearestPeak, patchClips, pushOverlaps, removeMarker, splitClips, unlinkClips } from "./model/edit";
+import { NEW_TRACK, addMarker, addMarkers, deleteClips, detachAudio, detectBeats, moveClips, moveMarker, nearestPeak, patchClips, pushOverlaps, removeMarker, splitClips, unlinkClips, zoomClips } from "./model/edit";
 import type { ClipAction } from "./components/Timeline";
 import { Action, Keymap, actionFor, isTypingTarget, loadKeymap, saveKeymap } from "./model/shortcuts";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
@@ -36,6 +36,7 @@ export default function App() {
   const setSelectedId = (id?: string) => setSelIds(id ? [id] : []);
   const duration = projectDuration(project);
   const selected = project.clips.find((c) => c.id === selectedId);
+  const [pps, setPps] = useState(40); // zoom da timeline (pixels por segundo)
   const [keymap, setKeymapState] = useState<Keymap>(loadKeymap);
   const setKeymap = (km: Keymap) => {
     saveKeymap(km);
@@ -554,7 +555,28 @@ Quer recuperá-las?`,
     prevMarker: () => jumpMarker(-1),
     detachAudio: () => detachSelectedAudio(),
     duplicate: () => duplicateSelected(),
+    zoomIn: () => zoomSelected(1.1),
+    zoomOut: () => zoomSelected(1 / 1.1),
+    zoomReset: () => zoomSelected("reset"),
+    timelineZoomIn: () => setPps((v) => clampPps(v * 1.25)),
+    timelineZoomOut: () => setPps((v) => clampPps(v / 1.25)),
   };
+  /** Zoom na imagem dos clipes de vídeo/imagem selecionados (sem seleção: o clipe de vídeo de cima no cursor). */
+  function zoomSelected(f: number | "reset") {
+    const videoTracks = new Set(project.tracks.filter((t) => t.kind === "video").map((t) => t.id));
+    const isVisual = (c: Clip) => !!c.mediaId && videoTracks.has(c.trackId);
+    let ids = selectedIds.filter((id) => { const c = project.clips.find((x) => x.id === id); return !!c && isVisual(c); });
+    if (!ids.length) {
+      const order = project.tracks.map((t) => t.id);
+      const under = project.clips
+        .filter((c) => isVisual(c) && time >= c.start && time < c.start + c.duration)
+        .sort((a, b) => order.indexOf(a.trackId) - order.indexOf(b.trackId))[0];
+      if (!under) return;
+      ids = [under.id];
+      setSelIds(ids);
+    }
+    commit((p) => zoomClips(p, ids, f, time));
+  }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (dialog === "atalhos" || isTypingTarget(e.target)) return;
@@ -695,6 +717,8 @@ Quer recuperá-las?`,
         peaks={peaks}
         needPeaks={needPeaks}
         onClipMenu={clipMenu}
+        pps={pps}
+        onPps={setPps}
         aiFocusId={aiFocus?.clipId}
         mode={mode}
         onTrackChange={changeTrack}

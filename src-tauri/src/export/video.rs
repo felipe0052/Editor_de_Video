@@ -9,6 +9,25 @@ pub(super) fn hex6(c: &str) -> String {
     if h.len() == 6 { h } else { "ffffff".into() }
 }
 
+/// Canal a limpar do reflexo da tela: "green" ou "blue" (outras cores de fundo: nenhum).
+/// Igual a `despillChannel` em src/components/fx.tsx.
+pub(super) fn despill_type(color: &str) -> Option<&'static str> {
+    let v = u32::from_str_radix(&hex6(color), 16).unwrap_or(0);
+    let (r, g, b) = ((v >> 16) & 255, (v >> 8) & 255, v & 255);
+    if g > r && g >= b {
+        Some("green")
+    } else if b > r && b > g {
+        Some("blue")
+    } else {
+        None
+    }
+}
+
+/// Passadas de erosão para recortar `edge` pixels (medidos num quadro de 1920 de largura).
+pub(super) fn edge_passes(edge: f64, w: u32) -> usize {
+    (edge.max(0.0) * w as f64 / 1920.0).round().min(12.0) as usize
+}
+
 /// Cor: brilho/temperatura/matiz → contraste/saturação → lift/gamma/gain → LUT.
 pub(super) fn color_chain(c: &ExportClip) -> String {
     let col = c.color.clone().unwrap_or_default();
@@ -177,9 +196,19 @@ pub(super) fn video_filter(c: &ExportClip, n: usize, idx: usize, w: u32, h: u32,
     let mut v = format!("[{idx}:v]setpts=(PTS-STARTPTS)/{speed},fps={fps}");
     if let Some(k) = &c.chroma {
         let _ = write!(v, ",format=yuva444p,chromakey=color=0x{}:similarity={:.3}:blend={:.3}", hex6(&k.color), k.similarity.max(0.01), k.blend);
+        // Tira o reflexo verde/azul que sobra na borda (a "borda verde"). Mesma conta do preview.
+        if let Some(t) = despill_type(&k.color) {
+            let _ = write!(v, ",format=gbrap,despill=type={t}:mix=0.5:expand=0");
+        }
     }
     v += &color_chain(c);
     let _ = write!(v, ",scale={w}:{h}:force_original_aspect_ratio=decrease,setsar=1");
+    // Recortar borda: encolhe a parte que fica, 1 pixel por passada (já no tamanho final)
+    let passes = c.chroma.as_ref().map_or(0, |k| edge_passes(k.edge, w));
+    if passes > 0 {
+        let er = vec!["erosion"; passes].join(",");
+        let _ = write!(v, ",format=yuva444p,split[ck{n}a][ck{n}b];[ck{n}b]alphaextract,{er}[ck{n}m];[ck{n}a][ck{n}m]alphamerge");
+    }
     v += &effects_chain(&c.effects.clone().unwrap_or_default(), w, h);
     let _ = write!(v, ",format=yuva420p,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0");
     if missing > 0.001 {

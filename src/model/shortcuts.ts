@@ -6,7 +6,8 @@ import { isBlockedBrowserKey } from "../browserGuards";
 
 export type Action =
   | "play" | "split" | "delete" | "undo" | "redo" | "save" | "saveAs" | "open" | "newFile"
-  | "deselect" | "selectAll" | "marker" | "nextMarker" | "prevMarker" | "detachAudio" | "duplicate";
+  | "deselect" | "selectAll" | "marker" | "nextMarker" | "prevMarker" | "detachAudio" | "duplicate"
+  | "zoomIn" | "zoomOut" | "zoomReset" | "timelineZoomIn" | "timelineZoomOut";
 
 export const ACTIONS: { id: Action; name: string; def: string }[] = [
   { id: "play", name: "Play / Pause", def: "Space" },
@@ -25,6 +26,11 @@ export const ACTIONS: { id: Action; name: string; def: string }[] = [
   { id: "prevMarker", name: "Ir ao marcador anterior", def: "Shift+ArrowLeft" },
   { id: "detachAudio", name: "Separar áudio do vídeo", def: "Ctrl+Shift+A" },
   { id: "duplicate", name: "Duplicar selecionados", def: "Ctrl+D" },
+  { id: "zoomIn", name: "Aproximar o vídeo selecionado (zoom +)", def: "=" },
+  { id: "zoomOut", name: "Afastar o vídeo selecionado (zoom −)", def: "-" },
+  { id: "zoomReset", name: "Voltar o zoom do vídeo para 100%", def: "0" },
+  { id: "timelineZoomIn", name: "Aproximar a timeline", def: "Ctrl+=" },
+  { id: "timelineZoomOut", name: "Afastar a timeline", def: "Ctrl+-" },
 ];
 
 export type Keymap = Record<Action, string>;
@@ -40,13 +46,16 @@ export function comboOf(e: KeyLike): string {
   if (["Control", "Shift", "Alt", "Meta", "AltGraph"].includes(e.key)) return "";
   let k = KEY_NAMES[e.key] ?? e.key;
   if (k.length === 1) k = k.toUpperCase();
-  const mods = [e.ctrlKey || e.metaKey ? "Ctrl" : "", e.altKey ? "Alt" : "", e.shiftKey ? "Shift" : ""].filter(Boolean);
+  // "+" sai com Shift na tecla "=" (ou sem Shift no teclado numérico): vale como "=" nos dois casos
+  const plus = k === "+";
+  if (plus) k = "=";
+  const mods = [e.ctrlKey || e.metaKey ? "Ctrl" : "", e.altKey ? "Alt" : "", e.shiftKey && !plus ? "Shift" : ""].filter(Boolean);
   return [...mods, k].join("+");
 }
 
 /** Texto bonito para mostrar ("Espaço", "←"). */
 export function prettyCombo(c: string): string {
-  const names: Record<string, string> = { Space: "Espaço", Escape: "Esc", Delete: "Delete", ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Backspace: "⌫" };
+  const names: Record<string, string> = { Space: "Espaço", Escape: "Esc", Delete: "Delete", ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Backspace: "⌫", "=": "+", "-": "−" };
   return c.split("+").map((x) => names[x] ?? x).join(" + ");
 }
 
