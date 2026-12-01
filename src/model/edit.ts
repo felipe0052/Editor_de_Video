@@ -105,6 +105,28 @@ export function patchClips(p: Project, ids: string[], patch: Partial<Clip>): Pro
   return { ...p, clips: p.clips.map((c) => (set.has(c.id) ? { ...c, ...patch } : c)) };
 }
 
+/** Maior fade possível de um lado, sem passar do outro fade (entrada + saída ≤ duração). */
+export function maxFadeFor(c: Clip, side: "in" | "out"): number {
+  const other = (side === "in" ? c.fadeOut : c.fadeIn) ?? 0;
+  return Math.max(0, Math.min(10, c.duration - other));
+}
+
+/**
+ * Fade de entrada e saída de `secs` segundos nos clipes indicados (0 tira). Vale para áudio e vídeo.
+ * Num clipe curto, cada fade fica com no máximo metade da duração.
+ */
+export function setFades(p: Project, ids: string[], secs: number): Project {
+  const set = new Set(ids);
+  return {
+    ...p,
+    clips: p.clips.map((c) => {
+      if (!set.has(c.id) || (!c.mediaId && c.text === undefined)) return c;
+      const v = Math.round(Math.min(secs, c.duration / 2) * 100) / 100;
+      return { ...c, fadeIn: v > 0 ? v : undefined, fadeOut: v > 0 ? v : undefined };
+    }),
+  };
+}
+
 export const ZOOM_MIN = 0.1;
 export const ZOOM_MAX = 4;
 

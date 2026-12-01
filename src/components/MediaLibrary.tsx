@@ -95,12 +95,29 @@ async function toItems(paths: string[]): Promise<MediaItem[]> {
   return items;
 }
 
-export function MediaLibrary({ media, onImport, onAddText, onAdd, onRemove, proxyState = {} }: Props) {
+type Filter = "all" | MediaKind;
+const FILTERS: { id: Filter; label: string }[] = [
+  { id: "all", label: "Tudo" },
+  { id: "video", label: "🎬 Vídeos" },
+  { id: "audio", label: "♪ Áudios" },
+  { id: "image", label: "🖼 Imagens" },
+];
+
+/** Mídias que aparecem com o filtro escolhido. */
+export const filterMedia = (media: MediaItem[], f: Filter) => (f === "all" ? media : media.filter((m) => m.kind === f));
+
+export function MediaLibrary({ media: all, onImport, onAddText, onAdd, onRemove, proxyState = {} }: Props) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const counts = { all: all.length, video: 0, audio: 0, image: 0 } as Record<Filter, number>;
+  for (const m of all) counts[m.kind]++;
+  // Filtro de um tipo que não existe mais (ex.: removeu todos os áudios): volta para Tudo
+  const active: Filter = filter !== "all" && counts[filter] === 0 ? "all" : filter;
+  const media = filterMedia(all, active);
   const [dragOver, setDragOver] = useState(false);
   // Seleção na biblioteca: clique, Ctrl+clique (alterna) e Shift+clique (intervalo)
   const [sel, setSel] = useState<string[]>([]);
   const anchor = useRef<string | null>(null);
-  const selected = sel.filter((id) => media.some((m) => m.id === id)); // ignora o que já saiu
+  const selected = sel.filter((id) => media.some((m) => m.id === id)); // ignora o que já saiu ou está escondido pelo filtro
   function clickItem(e: React.MouseEvent, id: string) {
     if (e.shiftKey && anchor.current) {
       const a = media.findIndex((m) => m.id === anchor.current);
@@ -180,6 +197,15 @@ export function MediaLibrary({ media, onImport, onAddText, onAdd, onRemove, prox
           </button>
         )}
       </div>
+      {all.length > 0 && (
+        <div className="lib-filter" role="tablist" aria-label="Filtrar mídia por tipo">
+          {FILTERS.filter((f) => f.id === "all" || counts[f.id] > 0).map((f) => (
+            <button key={f.id} role="tab" aria-selected={active === f.id} className={active === f.id ? "on" : ""} onClick={() => setFilter(f.id)}>
+              {f.label} <b>{counts[f.id]}</b>
+            </button>
+          ))}
+        </div>
+      )}
       <div
         className={`media-grid ${dragOver ? "drag-over" : ""}`}
         tabIndex={0}

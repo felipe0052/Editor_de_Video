@@ -19,7 +19,7 @@ import { ToolOutcome } from "./ai/tools";
 import { ExportDialog } from "./components/ExportDialog";
 import { buildSubtitles, ensureTranscript } from "./ai/subtitles";
 import { listen } from "@tauri-apps/api/event";
-import { NEW_TRACK, addMarker, addMarkers, deleteClips, detachAudio, detectBeats, moveClips, moveMarker, nearestPeak, patchClips, pushOverlaps, removeMarker, splitClips, unlinkClips, zoomClips } from "./model/edit";
+import { NEW_TRACK, addMarker, addMarkers, deleteClips, detachAudio, detectBeats, moveClips, moveMarker, nearestPeak, patchClips, pushOverlaps, removeMarker, setFades, splitClips, unlinkClips, zoomClips } from "./model/edit";
 import type { ClipAction } from "./components/Timeline";
 import { Action, Keymap, actionFor, isTypingTarget, loadKeymap, saveKeymap } from "./model/shortcuts";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
@@ -522,6 +522,10 @@ Quer recuperá-las?`,
         return commit((p) => unlinkClips(p, ids));
       case "duplicate":
         return duplicateSelected(ids);
+      case "fade":
+        return commit((p) => setFades(p, ids, 1));
+      case "noFade":
+        return commit((p) => setFades(p, ids, 0));
       case "delete":
         return deleteSelected(ids);
       case "peak":

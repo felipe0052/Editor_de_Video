@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Clip, Project } from "../model/types";
+import { Clip, MAX_VOLUME, Project } from "../model/types";
 import { Mode, atLeast } from "../model/mode";
 import { TextStyleControls, TransitionControls } from "./StyleControls";
 import { Slider, pct, signed } from "./props/common";
@@ -10,6 +10,20 @@ import { ChromaSection, ColorSection, EffectsSection, GradingSection, LooksBox, 
  * Painel de Propriedades (dono: Principal). Só monta as seções:
  *   props/VisualSections.tsx (dono: visual) e props/AudioSection.tsx (dono: audio).
  */
+
+/** Botões de volume prontos e o aviso de distorção acima de 100%. */
+function VolumeQuick({ volume, onChange }: { volume: number; onChange: (v: number) => void }) {
+  return (
+    <>
+      <div className="ai-row fade-quick">
+        {[1, 2, 3, 4, 5].map((v) => (
+          <button key={v} className={`mini ${Math.abs(volume - v) < 0.005 ? "on" : ""}`} onClick={() => onChange(v)}>{v * 100}%</button>
+        ))}
+      </div>
+      {volume > 1.005 && <div className="meta">Acima de 100% o som pode distorcer (estourar) nas partes mais altas.</div>}
+    </>
+  );
+}
 
 interface Props {
   project: Project;
@@ -44,7 +58,10 @@ export function Properties({ project, clip, mode, time, onSeek, onChange, onSubt
         <div className="clip-name">{sel.length} clipes selecionados</div>
         <p className="meta">Arraste qualquer um deles na timeline para mover todos juntos. Ctrl+clique tira ou põe um clipe na seleção.</p>
         {withSound.length > 0 && onMultiVolume && (
-          <Slider label={`Volume de todos (${withSound.length} com som)`} value={vol} min={0} max={atLeast(mode, "pro") ? 2 : 1} step={0.01} show={pct} onChange={onMultiVolume} />
+          <>
+            <Slider label={`Volume de todos (${withSound.length} com som)`} value={vol} min={0} max={MAX_VOLUME} step={0.01} show={pct} onChange={onMultiVolume} />
+            <VolumeQuick volume={vol} onChange={onMultiVolume} />
+          </>
         )}
         <div className="ai-row">
           {onDetachAudio && sel.some((c) => project.tracks.find((t) => t.id === c.trackId)?.kind === "video" && project.media.find((m) => m.id === c.mediaId)?.kind === "video") && (
@@ -81,7 +98,8 @@ export function Properties({ project, clip, mode, time, onSeek, onChange, onSubt
         </label>
       )}
       {hasAudio && <Slider label="Velocidade" value={clip.speed} min={0.25} max={4} step={0.25} show={(v) => v.toFixed(2) + "x"} onChange={(v) => onChange({ speed: v })} />}
-      {hasAudio && <Slider label="Volume" value={clip.volume} min={0} max={atLeast(mode, "pro") ? 2 : 1} step={0.01} show={pct} onChange={(v) => onChange({ volume: v })} />}
+      {hasAudio && <Slider label="Volume" value={clip.volume} min={0} max={MAX_VOLUME} step={0.01} show={pct} onChange={(v) => onChange({ volume: v })} />}
+      {hasAudio && <VolumeQuick volume={clip.volume} onChange={(v) => onChange({ volume: v })} />}
       {visual && <Slider label="Brilho" value={clip.brightness} min={-50} max={50} step={1} show={signed} onChange={(v) => onChange({ brightness: v, look: undefined })} />}
 
       {(canDetach || clip.linkId) && (
@@ -106,7 +124,7 @@ export function Properties({ project, clip, mode, time, onSeek, onChange, onSubt
       {visual && <LooksBox clip={clip} media={media} onChange={onChange} />}
 
       <TextStyleControls clip={clip} media={media} onChange={onChange} />
-      <TransitionControls clip={clip} media={media} onChange={onChange} />
+      <TransitionControls clip={clip} media={media} onChange={onChange} audioOnly={track?.kind === "audio"} />
 
       {visual && atLeast(mode, "completo") && <ColorSection clip={clip} onChange={onChange} />}
       {visual && atLeast(mode, "completo") && <TransformSection clip={clip} time={time} onSeek={onSeek} onChange={onChange} />}

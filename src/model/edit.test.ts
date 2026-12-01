@@ -2,9 +2,33 @@ import { describe, expect, it } from "vitest";
 import { Clip, Project, emptyProject, textAnimState, visibleText, wordPieces } from "./types";
 import {
   addMarker, addMarkers, canMoveToTrack, clipsInBox, deleteClips, detachAudio, detectBeats, moveClips, moveMarker,
-  NEW_TRACK, nearestPeak, PEAK_RATE, pushOverlaps, removeMarker, splitClips, unlinkClips, withLinked, zoomClips,
+  NEW_TRACK, nearestPeak, PEAK_RATE, pushOverlaps, removeMarker, splitClips, unlinkClips, withLinked, zoomClips, setFades, maxFadeFor,
 } from "./edit";
 import { DEFAULT_KEYMAP, actionFor, comboOf, prettyCombo } from "./shortcuts";
+
+describe("fade de áudio (30/11)", () => {
+  it("fade de 1 s na música, no vídeo e em vários de uma vez; 0 tira", () => {
+    const p = setFades(projeto(), ["musica", "v1"], 1);
+    const get = (q: Project, id: string) => q.clips.find((c) => c.id === id)!;
+    expect([get(p, "musica").fadeIn, get(p, "musica").fadeOut]).toEqual([1, 1]);
+    expect([get(p, "v1").fadeIn, get(p, "v1").fadeOut]).toEqual([1, 1]);
+    expect(get(p, "v2").fadeIn).toBeUndefined();
+    const q = setFades(p, ["musica"], 0);
+    expect([get(q, "musica").fadeIn, get(q, "musica").fadeOut]).toEqual([undefined, undefined]);
+  });
+  it("clipe curto: cada fade fica com no máximo metade", () => {
+    const p0 = projeto();
+    p0.clips.push(clip("curto", "t-a1", 40, 1.2, { mediaId: "m-som" }));
+    const c = setFades(p0, ["curto"], 2).clips.find((x) => x.id === "curto")!;
+    expect([c.fadeIn, c.fadeOut]).toEqual([0.6, 0.6]);
+  });
+  it("arrastar a bolinha não deixa os dois fades passarem da duração", () => {
+    const c = clip("a", "t-a1", 0, 5, { fadeOut: 2 });
+    expect(maxFadeFor(c, "in")).toBe(3);
+    expect(maxFadeFor({ ...c, fadeIn: 4 }, "out")).toBe(1);
+    expect(maxFadeFor(clip("b", "t-a1", 0, 30), "in")).toBe(10);
+  });
+});
 
 describe("zoom no vídeo pelo teclado (30/11)", () => {
   const scale = (p: Project, id: string) => p.clips.find((c) => c.id === id)!.transform?.scale;

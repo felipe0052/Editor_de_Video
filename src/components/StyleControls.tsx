@@ -18,13 +18,17 @@ function Num({ label, value, min, max, step, unit, onChange }: { label: string; 
 }
 
 /** Transição de entrada e fades (vídeo, imagem e áudio). */
-export function TransitionControls({ clip, media, onChange }: Props) {
+export function TransitionControls({ clip, media, onChange, audioOnly }: Props & { audioOnly?: boolean }) {
   if (!media) return null;
-  const visual = media.kind !== "audio";
+  const visual = media.kind !== "audio" && !audioOnly;
   const maxFade = Math.max(0.1, Math.min(5, clip.duration / 2));
+  const quick = (s: number) => {
+    const v = Math.min(s, maxFade);
+    onChange({ fadeIn: v || undefined, fadeOut: v || undefined });
+  };
   return (
     <div className="subs-box">
-      <span className="panel-title">Transições</span>
+      <span className="panel-title">{visual ? "Transições e fade" : "🔉 Fade do áudio"}</span>
       {visual && (
         <>
           <label className="field">
@@ -51,8 +55,15 @@ export function TransitionControls({ clip, media, onChange }: Props) {
           )}
         </>
       )}
-      <Num label={visual ? "Surgir do preto" : "Aumentar volume"} value={clip.fadeIn ?? 0} min={0} max={maxFade} step={0.1} unit="s" onChange={(v) => onChange({ fadeIn: v || undefined })} />
-      <Num label={visual ? "Sumir no preto" : "Diminuir volume"} value={clip.fadeOut ?? 0} min={0} max={maxFade} step={0.1} unit="s" onChange={(v) => onChange({ fadeOut: v || undefined })} />
+      <Num label={visual ? "Fade de entrada (surge do preto)" : "Fade de entrada (o som vai subindo)"} value={clip.fadeIn ?? 0} min={0} max={maxFade} step={0.1} unit="s" onChange={(v) => onChange({ fadeIn: v || undefined })} />
+      <Num label={visual ? "Fade de saída (some no preto)" : "Fade de saída (o som vai sumindo)"} value={clip.fadeOut ?? 0} min={0} max={maxFade} step={0.1} unit="s" onChange={(v) => onChange({ fadeOut: v || undefined })} />
+      <div className="ai-row fade-quick" title="Entrada e saída de uma vez. Também dá para arrastar as bolinhas nos cantos do clipe na timeline.">
+        <span className="meta">Fade rápido:</span>
+        {[0.5, 1, 2].map((s) => (
+          <button key={s} className="mini" onClick={() => quick(s)}>{s} s</button>
+        ))}
+        {(clip.fadeIn || clip.fadeOut) && <button className="mini" onClick={() => quick(0)}>Tirar</button>}
+      </div>
     </div>
   );
 }

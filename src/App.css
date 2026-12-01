@@ -41,6 +41,11 @@ input[type="range"] { padding: 0; width: 100%; accent-color: var(--accent); }
 .empty { color: var(--muted); font-size: 12px; padding: 16px 4px; text-align: center; }
 
 .lib-actions { display: flex; gap: 6px; }
+.lib-filter { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 2px; }
+.lib-filter button { padding: 2px 8px; font-size: 12px; border-radius: 999px; white-space: nowrap; }
+.lib-filter button b { opacity: .6; font-weight: 500; margin-left: 2px; }
+.lib-filter button.on { background: var(--accent, #3b82f6); color: #fff; border-color: transparent; }
+.lib-filter button.on b { opacity: .85; }
 .media-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-content: start; flex: 1; }
 .media-grid .empty { grid-column: 1 / -1; border: 1px dashed var(--border); border-radius: 8px; }
 .media-item { background: var(--panel-2); border-radius: 6px; overflow: hidden; cursor: grab; border: 1px solid transparent; }
@@ -122,8 +127,16 @@ select { background: var(--panel-2); color: var(--text); border: 1px solid var(-
 .subs-box select { flex: 1; }
 .tr-mark { position: absolute; left: 0; top: 0; bottom: 0; transform: translateX(-50%); background: linear-gradient(90deg, transparent, rgba(255,255,255,.55)); border-radius: 4px; pointer-events: none; }
 .fade-mark { position: absolute; top: 0; bottom: 0; pointer-events: none; }
-.fade-mark.in { left: 0; background: linear-gradient(90deg, rgba(0,0,0,.6), transparent); }
-.fade-mark.out { right: 0; background: linear-gradient(270deg, rgba(0,0,0,.6), transparent); }
+/* Fade: escurece e desenha a rampa (linha subindo na entrada, descendo na saída) */
+.fade-mark.in { left: 0; background: linear-gradient(to top left, transparent calc(50% - 1px), rgba(255,255,255,.85) 50%, transparent calc(50% + 1px)), linear-gradient(90deg, rgba(0,0,0,.6), transparent); }
+.fade-mark.out { right: 0; background: linear-gradient(to top right, transparent calc(50% - 1px), rgba(255,255,255,.85) 50%, transparent calc(50% + 1px)), linear-gradient(270deg, rgba(0,0,0,.6), transparent); }
+/* Bolinhas de fade nos cantos de cima do clipe: aparecem ao passar o mouse ou com o clipe selecionado */
+.fade-knob { position: absolute; top: 1px; width: 10px; height: 10px; margin: 0 -5px; border-radius: 50%; background: #fff; border: 2px solid #222; cursor: ew-resize; z-index: 3; opacity: 0; transition: opacity .1s; }
+.fade-knob.in { margin-left: 2px; } .fade-knob.out { margin-right: 2px; }
+.clip:hover .fade-knob, .clip.selected .fade-knob, .fade-knob.on { opacity: 1; }
+.fade-quick { flex-wrap: wrap; gap: 4px; align-items: center; }
+.fade-quick > * { white-space: nowrap; }
+.fade-tip { position: absolute; top: -20px; padding: 1px 6px; font-size: 11px; background: #000c; color: #fff; border-radius: 4px; white-space: nowrap; pointer-events: none; z-index: 5; }
 .clip { overflow: visible; }
 .clip > span { overflow: hidden; text-overflow: ellipsis; }
 .color-field input[type="color"] { width: 48px; height: 28px; padding: 2px; }

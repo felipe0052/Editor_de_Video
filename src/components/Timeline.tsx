@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clip, MediaItem, Project, Track, fmtTime } from "../model/types";
 import { Mode, atLeast } from "../model/mode";
-import { NEW_TRACK, PEAK_RATE, canMoveToTrack, clipsInBox, moveClips, withLinked } from "../model/edit";
+import { NEW_TRACK, PEAK_RATE, canMoveToTrack, clipsInBox, maxFadeFor, moveClips, withLinked } from "../model/edit";
 
 interface Props {
   project: Project;
@@ -39,11 +39,12 @@ export const PPS_MIN = 5;
 export const PPS_MAX = 200;
 export const clampPps = (v: number) => Math.round(Math.min(PPS_MAX, Math.max(PPS_MIN, v)));
 
-export type ClipAction = "seek" | "split" | "detach" | "unlink" | "duplicate" | "delete" | "peak" | "beats" | "newTrack" | "selectTrack";
+export type ClipAction = "seek" | "split" | "detach" | "unlink" | "duplicate" | "delete" | "peak" | "beats" | "newTrack" | "selectTrack" | "fade" | "noFade";
 
 type Drag =
   | { kind: "move"; leadId: string; ids: string[]; x0: number; dt: number; toTrack?: string; moved: boolean; collapse: boolean }
   | { kind: "trim"; id: string; side: "left" | "right"; x0: number; orig: Clip; patch: Partial<Clip> }
+  | { kind: "fade"; id: string; side: "in" | "out"; x0: number; orig: Clip; value: number }
   | { kind: "box"; x0: number; y0: number; x1: number; y1: number; add: boolean; base: string[] }
   | { kind: "marker"; id: string; x0: number; t0: number; t: number; moved: boolean };
 
@@ -190,6 +191,13 @@ export function Timeline(props: Props) {
     setDrag({ kind: "trim", id: clip.id, side, x0: e.clientX, orig: clip, patch: {} });
   }
 
+  function fadeDown(e: React.MouseEvent, clip: Clip, side: "in" | "out") {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    onSelect([clip.id]);
+    setDrag({ kind: "fade", id: clip.id, side, x0: e.clientX, orig: clip, value: (side === "in" ? clip.fadeIn : clip.fadeOut) ?? 0 });
+  }
+
   function laneDown(e: React.MouseEvent) {
     if (e.button !== 0) return;
     // Clicar no vazio só move o cursor: a seleção continua (Esc tira). Arrastar desenha a caixa de seleção.
@@ -253,6 +261,13 @@ export function Timeline(props: Props) {
           patch = { start: o.start + k, duration: o.duration - k, inPoint: o.inPoint + k * o.speed };
         }
         setDrag({ ...d, patch });
+      } else if (d.kind === "fade") {
+        // Arrastar para dentro do clipe aumenta o fade (a bolinha da saída anda para a esquerda)
+        const o = d.orig;
+        const dx = (e.clientX - d.x0) / pps;
+        const start = (d.side === "in" ? o.fadeIn : o.fadeOut) ?? 0;
+        const v = Math.max(0, Math.min(maxFadeFor(o, d.side), start + (d.side === "in" ? dx : -dx)));
+        setDrag({ ...d, value: Math.round(v * 10) / 10 });
       } else if (d.kind === "box") {
         setDrag({ ...d, x1: e.clientX, y1: e.clientY });
       } else if (d.kind === "marker") {
@@ -269,6 +284,9 @@ export function Timeline(props: Props) {
         else if (!d.moved && d.collapse) onSelect([d.leadId]); // clique simples num clipe de um grupo: fica só ele
       } else if (d.kind === "trim") {
         if (Object.keys(d.patch).length) onClipChange(d.id, d.patch);
+      } else if (d.kind === "fade") {
+        const before = (d.side === "in" ? d.orig.fadeIn : d.orig.fadeOut) ?? 0;
+        if (d.value !== before) onClipChange(d.id, d.side === "in" ? { fadeIn: d.value || undefined } : { fadeOut: d.value || undefined });
       } else if (d.kind === "box") {
         if (Math.hypot(d.x1 - d.x0, d.y1 - d.y0) > 4) onSelect([...new Set([...d.base, ...boxIds(d)])]);
       } else if (d.kind === "marker") {
@@ -364,7 +382,13 @@ export function Timeline(props: Props) {
                 {shown.clips
                   .filter((c) => c.trackId === tr.id)
                   .map((c0) => {
-                    const c = drag?.kind === "trim" && drag.id === c0.id ? { ...c0, ...drag.patch } : c0;
+                    const c =
+                      drag?.kind === "trim" && drag.id === c0.id
+                        ? { ...c0, ...drag.patch }
+                        : drag?.kind === "fade" && drag.id === c0.id
+                          ? { ...c0, [drag.side === "in" ? "fadeIn" : "fadeOut"]: drag.value || undefined }
+                          : c0;
+                    const fading = drag?.kind === "fade" && drag.id === c0.id ? drag : null;
                     const m = project.media.find((x) => x.id === c.mediaId);
                     const peaks = tr.kind === "audio" && m ? props.peaks[m.path] : undefined;
                     return (
@@ -392,6 +416,25 @@ export function Timeline(props: Props) {
                         {c.transition && <div className="tr-mark" style={{ width: Math.max(8, c.transition.duration * pps) }} title={`Transição: ${c.transition.type}`} />}
                         {c.fadeIn ? <div className="fade-mark in" style={{ width: c.fadeIn * pps }} /> : null}
                         {c.fadeOut ? <div className="fade-mark out" style={{ width: c.fadeOut * pps }} /> : null}
+                        {(tr.kind === "video" || tr.kind === "audio") && (
+                          <>
+                            <div
+                              className={`fade-knob in ${c.fadeIn ? "on" : ""}`}
+                              style={{ left: (c.fadeIn ?? 0) * pps }}
+                              onMouseDown={(e) => fadeDown(e, c0, "in")}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              title="Fade de entrada: arraste para a direita"
+                            />
+                            <div
+                              className={`fade-knob out ${c.fadeOut ? "on" : ""}`}
+                              style={{ right: (c.fadeOut ?? 0) * pps }}
+                              onMouseDown={(e) => fadeDown(e, c0, "out")}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              title="Fade de saída: arraste para a esquerda"
+                            />
+                            {fading && <div className="fade-tip" style={fading.side === "in" ? { left: (c.fadeIn ?? 0) * pps } : { right: (c.fadeOut ?? 0) * pps }}>Fade {fading.value.toFixed(1)} s</div>}
+                          </>
+                        )}
                         <span>
                           {c.linkId && <b className="link-badge" title="Ligado: vídeo e áudio andam juntos">🔗</b>}
                           {c.text ?? m?.name}
@@ -430,12 +473,14 @@ export function Timeline(props: Props) {
           ["peak", "📍 Marcador no pico mais perto", tk === "audio"],
           ["beats", "🎯 Marcar batidas deste áudio", tk === "audio"],
           ["newTrack", "⬆ Mover para uma faixa nova", tk === "video" || tk === "audio"],
+          ["fade", many ? `🔉 Fade de entrada e saída de 1 s (${selectedIds.length})` : "🔉 Fade de entrada e saída de 1 s", true],
+          ["noFade", "Tirar o fade", !!(c.fadeIn || c.fadeOut)],
           ["selectTrack", "☰ Selecionar todos desta faixa", true],
           ["duplicate", many ? `⧉ Duplicar (${selectedIds.length})` : "⧉ Duplicar", true],
           ["delete", many ? `🗑 Excluir (${selectedIds.length})` : "🗑 Excluir", true],
         ];
         return (
-          <div className="ctx-menu" style={{ left: Math.min(menu.x, window.innerWidth - 240), top: Math.min(menu.y, window.innerHeight - 330) }} onContextMenu={(e) => e.preventDefault()}>
+          <div className="ctx-menu" style={{ left: Math.min(menu.x, window.innerWidth - 240), top: Math.min(menu.y, window.innerHeight - 400) }} onContextMenu={(e) => e.preventDefault()}>
             <div className="ctx-title">{c.text ?? m?.name ?? "Clipe"}</div>
             {items.filter(([, , ok]) => ok).map(([a, label]) => (
               <button key={a} className={a === "delete" ? "danger" : ""} onClick={() => { setMenu(null); props.onClipMenu(a, c.id, menu.t); }}>

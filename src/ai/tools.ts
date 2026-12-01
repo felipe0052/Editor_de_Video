@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { Clip, ColorAdjust, Effects, IDENTITY, Keyframe, Project, TEXT_ANIMATIONS, TextAnimation, TextStyle, Transform, TransitionType, uid } from "../model/types";
+import { Clip, ColorAdjust, Effects, IDENTITY, Keyframe, MAX_VOLUME, Project, TEXT_ANIMATIONS, TextAnimation, TextStyle, Transform, TransitionType, uid } from "../model/types";
 import { LOOKS, TEMPLATES, applyLook, applyTemplate } from "../model/looks";
 
 /** Resultado de uma ferramenta: novo projeto + o que mostrar ao usuário. */
@@ -63,7 +63,7 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
       {
         clip_id: clipId,
         speed: { type: "number", description: "0.25 a 4" },
-        volume: { type: "number", description: "0 a 1" },
+        volume: { type: "number", description: "0 a 5 (1 = 100%, 5 = 500%; acima de 1 pode distorcer)" },
         brightness: { type: "number", description: "-50 a 50" },
         text: { type: "string", description: "só para clipes de texto" },
       },
@@ -276,7 +276,7 @@ export function runTool(p: Project, name: string, raw: unknown): ToolOutcome {
       if (!clip) return needClip();
       const patch: Partial<Clip> = {};
       if (isNum(a.speed)) patch.speed = Math.min(4, Math.max(0.25, a.speed));
-      if (isNum(a.volume)) patch.volume = Math.min(1, Math.max(0, a.volume));
+      if (isNum(a.volume)) patch.volume = Math.min(MAX_VOLUME, Math.max(0, a.volume));
       if (isNum(a.brightness)) patch.brightness = Math.min(50, Math.max(-50, a.brightness));
       if (typeof a.text === "string" && clip.text !== undefined) patch.text = a.text;
       if (!Object.keys(patch).length) return fail(p, "Nenhuma propriedade válida enviada.");

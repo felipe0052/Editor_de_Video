@@ -1,5 +1,8 @@
 export type MediaKind = "video" | "audio" | "image";
 
+/** Volume máximo de um clipe: 5 = 500%. Acima de 100% o som pode distorcer. */
+export const MAX_VOLUME = 5;
+
 export interface MediaItem {
   id: string;
   name: string;
@@ -27,7 +30,7 @@ export interface Clip {
   inPoint: number; // início dentro da mídia (s)
   duration: number; // duração na timeline (s)
   speed: number;
-  volume: number; // 0..1
+  volume: number; // 0..MAX_VOLUME (1 = 100%)
   brightness: number; // -50..50
   /** Transição de entrada: mistura com o que está antes (usa a "sobra" da mídia antes do inPoint). */
   transition?: Transition;
