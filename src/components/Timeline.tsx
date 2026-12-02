@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clip, MediaItem, Project, Track, fmtTime } from "../model/types";
 import { Mode, atLeast } from "../model/mode";
-import { NEW_TRACK, PEAK_RATE, canMoveToTrack, clipsInBox, maxFadeFor, moveClips, withLinked } from "../model/edit";
+import { NEW_TRACK, PEAK_RATE, anchorParentFor, canMoveToTrack, clipsInBox, maxFadeFor, moveClips, syncAnchors, withGroup, withMovers } from "../model/edit";
 
 interface Props {
   project: Project;
@@ -33,13 +33,16 @@ interface Props {
   /** Zoom da timeline em pixels por segundo (fica no App para os atalhos de teclado mudarem). */
   pps: number;
   onPps: (pps: number) => void;
+  /** Prender automaticamente ao vídeo os sons e textos colocados na timeline. */
+  autoAnchor: boolean;
+  onAutoAnchor: (on: boolean) => void;
 }
 
 export const PPS_MIN = 5;
 export const PPS_MAX = 200;
 export const clampPps = (v: number) => Math.round(Math.min(PPS_MAX, Math.max(PPS_MIN, v)));
 
-export type ClipAction = "seek" | "split" | "detach" | "unlink" | "duplicate" | "delete" | "peak" | "beats" | "newTrack" | "selectTrack" | "fade" | "noFade";
+export type ClipAction = "seek" | "split" | "detach" | "unlink" | "duplicate" | "delete" | "peak" | "beats" | "newTrack" | "selectTrack" | "fade" | "noFade" | "anchor" | "unanchor" | "group" | "ungroup";
 
 type Drag =
   | { kind: "move"; leadId: string; ids: string[]; x0: number; dt: number; toTrack?: string; moved: boolean; collapse: boolean }
@@ -179,7 +182,7 @@ export function Timeline(props: Props) {
         return; // tirou da seleção: não arrasta
       }
       ids = [...ids, clip.id];
-    } else if (!ids.includes(clip.id)) ids = [clip.id];
+    } else if (!ids.includes(clip.id)) ids = withGroup(project, [clip.id]); // clipe de um grupo: seleciona o grupo
     if (ids !== selectedIds) onSelect(ids);
     setDrag({ kind: "move", leadId: clip.id, ids, x0: e.clientX, dt: 0, moved: false, collapse: !mod && selectedIds.includes(clip.id) && selectedIds.length > 1 });
   }
@@ -233,7 +236,7 @@ export function Timeline(props: Props) {
         if (!moved) return;
         const lead = project.clips.find((c) => c.id === d.leadId);
         if (!lead) return;
-        const moving = withLinked(project, d.ids);
+        const moving = withMovers(project, d.ids);
         const raw = Math.max(0, lead.start + (e.clientX - d.x0) / pps);
         let start = snap(raw, moving);
         if (start === raw) {
@@ -304,11 +307,11 @@ export function Timeline(props: Props) {
   }, [drag !== null, project, pps, time]);
 
   // Projeto como aparece durante o arrasto (move de verdade só ao soltar)
-  const shown = drag?.kind === "move" && drag.moved ? moveClips(project, drag.ids, drag.dt, drag.leadId, drag.toTrack) : project;
-  const movingIds = drag?.kind === "move" && drag.moved ? new Set(withLinked(project, drag.ids)) : null;
+  const shown = drag?.kind === "move" && drag.moved ? syncAnchors(project, moveClips(project, drag.ids, drag.dt, drag.leadId, drag.toTrack)) : project;
+  const movingIds = drag?.kind === "move" && drag.moved ? new Set(withMovers(project, drag.ids)) : null;
   const boxSel = drag?.kind === "box" && Math.hypot(drag.x1 - drag.x0, drag.y1 - drag.y0) > 4 ? new Set([...drag.base, ...boxIds(drag)]) : null;
   const isSel = (id: string) => (boxSel ? boxSel.has(id) : selectedIds.includes(id));
-  const linkedToSel = new Set(withLinked(project, selectedIds));
+  const linkedToSel = new Set(withMovers(project, selectedIds));
 
   const width = (duration + 10) * pps;
   const ticks = Array.from({ length: Math.ceil(duration + 10) }, (_, i) => i);
@@ -328,6 +331,13 @@ export function Timeline(props: Props) {
             <button className="mini" onClick={() => onAddTrack("audio")} title="Nova trilha de áudio (música, narração…)">+ Trilha de áudio</button>
           </>
         )}
+        <button
+          className={`mini ${props.autoAnchor ? "on" : ""}`}
+          onClick={() => props.onAutoAnchor(!props.autoAnchor)}
+          title="Ligado: sons e textos que você colocar ficam presos ao vídeo de baixo e andam junto quando o vídeo for movido, aparado ou dividido. Para um clipe só: botão direito → Prender ao vídeo"
+        >
+          📌 Prender ao vídeo
+        </button>
         {selectedIds.length > 1 && <span className="sel-count">{selectedIds.length} clipes selecionados</span>}
         <span className="tl-hint">Ctrl+clique ou arraste no vazio: vários · arraste para outra faixa · botão direito: opções</span>
       </div>
@@ -437,6 +447,8 @@ export function Timeline(props: Props) {
                         )}
                         <span>
                           {c.linkId && <b className="link-badge" title="Ligado: vídeo e áudio andam juntos">🔗</b>}
+                          {c.anchor && <b className="link-badge" title="Preso ao vídeo de baixo: anda junto com ele">📌</b>}
+                          {c.groupId && <b className="link-badge" title="Agrupado: selecionado e movido junto com o grupo">⛓</b>}
                           {c.text ?? m?.name}
                         </span>
                         {c.look && <em className="badge">{c.look}</em>}
@@ -465,6 +477,8 @@ export function Timeline(props: Props) {
         const m = project.media.find((x) => x.id === c.mediaId);
         const many = selectedIds.length > 1 && selectedIds.includes(c.id);
         const canSplit = menu.t > c.start + 0.05 && menu.t < c.start + c.duration - 0.05;
+        const canAnchor = !project.clips.some((x) => x.anchor?.clipId === c.id) && !!anchorParentFor(project, c);
+        const anyAnchored = project.clips.some((x) => (many ? selectedIds.includes(x.id) : x.id === c.id) && x.anchor);
         const items: [ClipAction, string, boolean][] = [
           ["seek", "⏱ Ir até este ponto", true],
           ["split", "✂ Dividir aqui", canSplit],
@@ -472,6 +486,10 @@ export function Timeline(props: Props) {
           ["unlink", "🔗 Desligar vídeo e áudio", !!c.linkId],
           ["peak", "📍 Marcador no pico mais perto", tk === "audio"],
           ["beats", "🎯 Marcar batidas deste áudio", tk === "audio"],
+          ["anchor", many ? `📌 Prender ao vídeo (${selectedIds.length})` : "📌 Prender ao vídeo de baixo", many || (!c.anchor && canAnchor)],
+          ["unanchor", "📌 Soltar do vídeo", anyAnchored],
+          ["group", `⛓ Agrupar (${selectedIds.length})`, many],
+          ["ungroup", "⛓ Desagrupar", !!c.groupId],
           ["newTrack", "⬆ Mover para uma faixa nova", tk === "video" || tk === "audio"],
           ["fade", many ? `🔉 Fade de entrada e saída de 1 s (${selectedIds.length})` : "🔉 Fade de entrada e saída de 1 s", true],
           ["noFade", "Tirar o fade", !!(c.fadeIn || c.fadeOut)],
@@ -480,7 +498,7 @@ export function Timeline(props: Props) {
           ["delete", many ? `🗑 Excluir (${selectedIds.length})` : "🗑 Excluir", true],
         ];
         return (
-          <div className="ctx-menu" style={{ left: Math.min(menu.x, window.innerWidth - 240), top: Math.min(menu.y, window.innerHeight - 400) }} onContextMenu={(e) => e.preventDefault()}>
+          <div className="ctx-menu" style={{ left: Math.min(menu.x, window.innerWidth - 240), top: Math.max(4, Math.min(menu.y, window.innerHeight - 480)) }} onContextMenu={(e) => e.preventDefault()}>
             <div className="ctx-title">{c.text ?? m?.name ?? "Clipe"}</div>
             {items.filter(([, , ok]) => ok).map(([a, label]) => (
               <button key={a} className={a === "delete" ? "danger" : ""} onClick={() => { setMenu(null); props.onClipMenu(a, c.id, menu.t); }}>

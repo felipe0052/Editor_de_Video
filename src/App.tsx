@@ -19,7 +19,7 @@ import { ToolOutcome } from "./ai/tools";
 import { ExportDialog } from "./components/ExportDialog";
 import { buildSubtitles, ensureTranscript } from "./ai/subtitles";
 import { listen } from "@tauri-apps/api/event";
-import { NEW_TRACK, addMarker, addMarkers, deleteClips, detachAudio, detectBeats, moveClips, moveMarker, nearestPeak, patchClips, pushOverlaps, removeMarker, setFades, splitClips, unlinkClips, zoomClips } from "./model/edit";
+import { NEW_TRACK, addMarker, addMarkers, anchorClips, deleteClips, detachAudio, detectBeats, groupClips, moveClips, moveMarker, nearestPeak, patchClips, pushOverlaps, removeMarker, setFades, splitClips, unanchorClips, ungroupClips, unlinkClips, zoomClips } from "./model/edit";
 import type { ClipAction } from "./components/Timeline";
 import { Action, Keymap, actionFor, isTypingTarget, loadKeymap, saveKeymap } from "./model/shortcuts";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
@@ -88,6 +88,35 @@ export default function App() {
     }
     setShowAiState(v);
   };
+  // Prender ao vídeo, automático: sons e textos colocados ficam presos ao vídeo de baixo (salvo neste computador)
+  const [autoAnchor, setAutoAnchorState] = useState(() => {
+    try {
+      return localStorage.getItem("prender-ao-video") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const setAutoAnchor = (v: boolean) => {
+    try {
+      localStorage.setItem("prender-ao-video", v ? "1" : "0");
+    } catch {
+      /* sem armazenamento: vale só nesta sessão */
+    }
+    setAutoAnchorState(v);
+  };
+  /** Com o automático ligado, prende ao vídeo os clipes novos que não estão numa trilha de vídeo. */
+  const autoAnchored = (p: Project, ids: string[]) => {
+    if (!autoAnchor) return p;
+    const nonVideo = ids.filter((id) => p.tracks.find((t) => t.id === p.clips.find((c) => c.id === id)?.trackId)?.kind !== "video");
+    return nonVideo.length ? anchorClips(p, nonVideo).project : p;
+  };
+  /** Prende os clipes indicados e avisa quando nenhum tem vídeo embaixo. */
+  function anchorSelected(ids: string[] = selectedIds) {
+    const r = anchorClips(projectRef.current, ids);
+    if (!r.count)
+      return void message("Para prender, o clipe precisa estar em cima de um clipe de vídeo (numa trilha de vídeo mais baixa) no ponto onde ele começa.", { title: "Prender ao vídeo", kind: "info" });
+    commit(() => r.project);
+  }
   const [dialog, setDialog] = useState<"templates" | "mixer" | "multicam" | "atalhos" | null>(null);
   // ---- Proxy (versão leve de vídeos pesados, só para o preview) ----
   const [proxies, setProxies] = useState<Record<string, string>>({});
@@ -387,7 +416,7 @@ Quer recuperá-las?`,
     }
     if (!clips.length && !items.length) return;
     // Caiu em cima de outro clipe: o outro é empurrado para depois
-    const next = pushOverlaps({ ...p, clips: [...p.clips, ...clips] }, clips.map((c) => c.id));
+    const next = autoAnchored(pushOverlaps({ ...p, clips: [...p.clips, ...clips] }, clips.map((c) => c.id)), clips.map((c) => c.id));
     projectRef.current = next;
     commit(() => next);
     if (clips.length) setSelIds(clips.map((c) => c.id));
@@ -405,7 +434,7 @@ Quer recuperá-las?`,
 
   function addText() {
     const clip: Clip = { id: uid(), trackId: "t-text", text: "Seu título", start: time, inPoint: 0, duration: 3, speed: 1, volume: 0, brightness: 0 };
-    commit((p) => ({ ...p, clips: [...p.clips, clip] }));
+    commit((p) => autoAnchored({ ...p, clips: [...p.clips, clip] }, [clip.id]));
     setSelectedId(clip.id);
   }
 
@@ -446,10 +475,30 @@ Quer recuperá-las?`,
       if (!links.has(l)) links.set(l, uid());
       return links.get(l);
     };
-    const copies = sel.map((c) => ({ ...c, id: uid(), start: c.start + offset, linkId: linkFor(c.linkId) }));
-    commit((p) => pushOverlaps({ ...p, clips: [...p.clips, ...copies] }, copies.map((c) => c.id)));
+    const groups = new Map<string, string>();
+    const groupFor = (g?: string) => {
+      if (!g || sel.filter((x) => x.groupId === g).length < 2) return undefined;
+      if (!groups.has(g)) groups.set(g, uid());
+      return groups.get(g);
+    };
+    const newIds = new Map(sel.map((c) => [c.id, uid()]));
+    // Cópia presa: se o vídeo também foi copiado, prende na cópia do vídeo; senão, ao vídeo onde a cópia cair
+    const copies: Clip[] = sel.map((c) => ({
+      ...c,
+      id: newIds.get(c.id)!,
+      start: c.start + offset,
+      linkId: linkFor(c.linkId),
+      groupId: groupFor(c.groupId),
+      anchor: c.anchor && newIds.has(c.anchor.clipId) ? { ...c.anchor, clipId: newIds.get(c.anchor.clipId)! } : undefined,
+    }));
+    const loose = sel.filter((c) => c.anchor && !newIds.has(c.anchor.clipId)).map((c) => newIds.get(c.id)!);
+    commit((p) => {
+      const q = pushOverlaps({ ...p, clips: [...p.clips, ...copies] }, copies.map((c) => c.id));
+      return loose.length ? anchorClips(q, loose).project : q;
+    });
     setSelIds(copies.map((c) => c.id));
   }
+
 
   /** Marcadores nas batidas/picos fortes dos clipes de áudio selecionados. */
   async function markBeats(sensitivity = 0.5, ids: string[] = selectedIds) {
@@ -538,6 +587,14 @@ Quer recuperá-las?`,
         const tr = project.clips.find((c) => c.id === clipId)?.trackId;
         return setSelIds(project.clips.filter((c) => c.trackId === tr).map((c) => c.id));
       }
+      case "anchor":
+        return anchorSelected(ids);
+      case "unanchor":
+        return commit((p) => unanchorClips(p, ids));
+      case "group":
+        return commit((p) => groupClips(p, ids));
+      case "ungroup":
+        return commit((p) => ungroupClips(p, ids));
     }
   }
 
@@ -564,6 +621,13 @@ Quer recuperá-las?`,
     zoomReset: () => zoomSelected("reset"),
     timelineZoomIn: () => setPps((v) => clampPps(v * 1.25)),
     timelineZoomOut: () => setPps((v) => clampPps(v / 1.25)),
+    anchor: () => {
+      const sel = project.clips.filter((c) => selectedIds.includes(c.id));
+      if (sel.length && sel.every((c) => c.anchor)) commit((p) => unanchorClips(p, selectedIds));
+      else anchorSelected();
+    },
+    group: () => commit((p) => groupClips(p, selectedIds)),
+    ungroup: () => commit((p) => ungroupClips(p, selectedIds)),
   };
   /** Zoom na imagem dos clipes de vídeo/imagem selecionados (sem seleção: o clipe de vídeo de cima no cursor). */
   function zoomSelected(f: number | "reset") {
@@ -727,6 +791,8 @@ Quer recuperá-las?`,
         mode={mode}
         onTrackChange={changeTrack}
         onAddTrack={(kind) => commit((p) => addTrack(p, kind))}
+        autoAnchor={autoAnchor}
+        onAutoAnchor={setAutoAnchor}
       />
       {dialog === "templates" && (
         <TemplatesDialog

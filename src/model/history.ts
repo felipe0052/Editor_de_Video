@@ -1,4 +1,5 @@
 import { Project } from "./types";
+import { syncAnchors } from "./edit";
 
 /** Histórico de desfazer/refazer: lista de projetos imutáveis. Funções puras (testáveis sem React). */
 export interface History {
@@ -19,7 +20,8 @@ export const historyOf = (p: Project): History => ({ past: [], present: p, futur
  * Com `merge`, edições seguidas do mesmo gesto substituem o passo atual em vez de criar outro.
  */
 export function historyCommit(s: History, fn: (p: Project) => Project, merge = false): History {
-  const next = fn(s.present);
+  // Toda edição passa por aqui: os clipes presos a um vídeo acompanham o vídeo
+  const next = syncAnchors(s.present, fn(s.present));
   if (next === s.present) return s;
   if (merge && s.gesture) return { ...s, present: next, future: [] };
   return { past: [...s.past.slice(-(HISTORY_LIMIT - 1)), s.present], present: next, future: [], gesture: merge };

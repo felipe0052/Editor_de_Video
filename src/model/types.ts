@@ -47,6 +47,19 @@ export interface Clip {
   audioFx?: AudioFx;
   /** Clipes com o mesmo linkId andam juntos (ex.: vídeo e o áudio separado dele). */
   linkId?: string;
+  /**
+   * Preso a um momento de um clipe de vídeo (ex.: efeito sonoro numa batida da cena).
+   * `at` é o tempo DENTRO da mídia do clipe pai: se o pai for movido, aparado, dividido ou mudar
+   * de velocidade, este clipe vai junto para continuar no mesmo quadro.
+   */
+  anchor?: Anchor;
+  /** Clipes do mesmo grupo são selecionados e movidos juntos. */
+  groupId?: string;
+}
+
+export interface Anchor {
+  clipId: string;
+  at: number;
 }
 
 /** Ajustes de cor. Todos opcionais; 0 = neutro. */

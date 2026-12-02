@@ -21,14 +21,34 @@ export function withLinked(p: Project, ids: string[]): string[] {
   return p.clips.filter((c) => set.has(c.id)).map((c) => c.id);
 }
 
+/** Ids mais os clipes do mesmo grupo. */
+export function withGroup(p: Project, ids: string[]): string[] {
+  const set = new Set(ids);
+  const groups = new Set(p.clips.filter((c) => set.has(c.id) && c.groupId).map((c) => c.groupId));
+  if (groups.size) for (const c of p.clips) if (c.groupId && groups.has(c.groupId)) set.add(c.id);
+  return p.clips.filter((c) => set.has(c.id)).map((c) => c.id);
+}
+
+/** Tudo o que anda junto ao mover estes clipes: ligados, grupo e os clipes presos a eles. */
+export function withMovers(p: Project, ids: string[]): string[] {
+  let cur = new Set(ids);
+  for (let guard = 0; guard < 10; guard++) {
+    const next = new Set(withGroup(p, withLinked(p, [...cur])));
+    for (const c of p.clips) if (c.anchor && next.has(c.anchor.clipId)) next.add(c.id);
+    if (next.size === cur.size) break;
+    cur = next;
+  }
+  return p.clips.filter((c) => cur.has(c.id)).map((c) => c.id);
+}
+
 /**
  * Move clipes no tempo (dt segundos) e, opcionalmente, de faixa.
  * A troca de faixa vale para os clipes que estão na mesma faixa do clipe puxado (`leadId`) e só se
  * a faixa de destino for compatível com todos eles. Nada vai para antes do zero.
- * Os clipes ligados (vídeo + áudio separado) vão junto no tempo.
+ * Os clipes ligados (vídeo + áudio separado), os do mesmo grupo e os presos a eles vão junto no tempo.
  */
 export function moveClips(p: Project, ids: string[], dt: number, leadId?: string, toTrack?: string): Project {
-  const all = new Set(withLinked(p, ids));
+  const all = new Set(withMovers(p, ids));
   const moving = p.clips.filter((c) => all.has(c.id));
   if (!moving.length) return p;
   const minStart = Math.min(...moving.map((c) => c.start));
@@ -220,6 +240,104 @@ export function unlinkClips(p: Project, ids: string[]): Project {
   const links = new Set(p.clips.filter((c) => ids.includes(c.id) && c.linkId).map((c) => c.linkId));
   if (!links.size) return p;
   return { ...p, clips: p.clips.map((c) => (c.linkId && links.has(c.linkId) ? { ...c, linkId: undefined } : c)) };
+}
+
+// ---------------- Prender ao vídeo (âncora) ----------------
+
+/** Tempo da timeline em que o ponto `at` da mídia do pai aparece. */
+export const anchorTime = (parent: Clip, at: number) => parent.start + (at - parent.inPoint) / parent.speed;
+/** Ponto da mídia do pai que aparece no tempo t da timeline. */
+const mediaAt = (parent: Clip, t: number) => parent.inPoint + (t - parent.start) * parent.speed;
+/** O ponto `at` da mídia está dentro do trecho usado pelo clipe? */
+const covers = (c: Clip | undefined, at: number) => !!c && at >= c.inPoint - 1e-6 && at < c.inPoint + c.duration * c.speed - 1e-6;
+
+/** Clipe de vídeo onde `c` pode ser preso: o da camada mais baixa que passa pelo início de `c`. */
+export function anchorParentFor(p: Project, c: Clip): Clip | undefined {
+  const layers = p.tracks.filter((t) => t.kind === "video").reverse().map((t) => t.id); // de baixo para cima
+  const own = layers.indexOf(c.trackId);
+  const allowed = own < 0 ? layers : layers.slice(0, own); // vídeo só se prende a uma camada abaixo dele
+  const t = c.start + 1e-6;
+  return p.clips
+    .filter((o) => o.id !== c.id && !o.anchor && o.mediaId && allowed.includes(o.trackId) && t >= o.start && t < o.start + o.duration)
+    .sort((a, b) => allowed.indexOf(a.trackId) - allowed.indexOf(b.trackId))[0];
+}
+
+/**
+ * Prende os clipes indicados ao vídeo que está embaixo deles, no ponto exato onde estão.
+ * Clipes que têm outros presos a eles não podem ser presos (sem correntes). Devolve quantos prendeu.
+ */
+export function anchorClips(p: Project, ids: string[]): { project: Project; count: number } {
+  const parents = new Set(p.clips.filter((c) => c.anchor).map((c) => c.anchor!.clipId));
+  let count = 0;
+  const clips = p.clips.map((c) => {
+    if (!ids.includes(c.id) || parents.has(c.id)) return c;
+    const parent = anchorParentFor(p, c);
+    if (!parent) return c;
+    count++;
+    return { ...c, anchor: { clipId: parent.id, at: mediaAt(parent, c.start) } };
+  });
+  return count ? { project: { ...p, clips }, count } : { project: p, count };
+}
+
+export function unanchorClips(p: Project, ids: string[]): Project {
+  if (!p.clips.some((c) => ids.includes(c.id) && c.anchor)) return p;
+  return { ...p, clips: p.clips.map((c) => (ids.includes(c.id) && c.anchor ? { ...c, anchor: undefined } : c)) };
+}
+
+/**
+ * Depois de qualquer edição, recoloca os clipes presos no lugar (roda em todo commit).
+ * - Pai movido, aparado ou com outra velocidade: o clipe vai para o mesmo quadro do pai.
+ * - Pai dividido: o clipe passa a ser preso ao pedaço que contém o seu ponto.
+ * - Pai apagado: o clipe fica onde está e se solta.
+ * - O próprio clipe movido (com o pai parado): o ponto onde ele está preso muda.
+ */
+export function syncAnchors(prev: Project, next: Project): Project {
+  if (!next.clips.some((c) => c.anchor)) return next;
+  const before = new Map(prev.clips.map((c) => [c.id, c]));
+  const now = new Map(next.clips.map((c) => [c.id, c]));
+  const sameTiming = (a?: Clip, b?: Clip) => !!a && !!b && a.start === b.start && a.inPoint === b.inPoint && a.speed === b.speed;
+  let changed = false;
+  const clips = next.clips.map((c) => {
+    if (!c.anchor) return c;
+    let { clipId, at } = c.anchor;
+    let parent = now.get(clipId);
+    const ref = parent ?? before.get(clipId);
+    if (!covers(parent, at) && ref) {
+      // Procura o pedaço certo (dividido): mesma mídia, mesma faixa, contendo o ponto. Prefere os recém-criados.
+      const cands = next.clips.filter((o) => o.id !== c.id && !o.anchor && o.mediaId === ref.mediaId && o.trackId === ref.trackId && covers(o, at));
+      const alt = cands.find((o) => !before.has(o.id)) ?? (parent ? undefined : cands[0]);
+      if (alt) parent = alt;
+    }
+    if (!parent) {
+      changed = true;
+      return { ...c, anchor: undefined };
+    }
+    const old = before.get(c.id);
+    // Clipe novo (cópia, pedaço de divisão) ou movido com o pai parado: fica onde está e muda o ponto
+    const movedByUser = !old || (old.anchor?.clipId === parent.id && old.start !== c.start && sameTiming(before.get(parent.id), parent));
+    if (movedByUser) at = mediaAt(parent, c.start);
+    const start = movedByUser ? c.start : Math.max(0, anchorTime(parent, at));
+    if (parent.id === clipId && at === c.anchor.at && Math.abs(start - c.start) < 1e-9) return c;
+    changed = true;
+    return { ...c, start, anchor: { clipId: parent.id, at } };
+  });
+  return changed ? { ...next, clips } : next;
+}
+
+// ---------------- Grupos ----------------
+
+/** Junta os clipes num grupo (mínimo 2). */
+export function groupClips(p: Project, ids: string[]): Project {
+  const all = withGroup(p, ids);
+  if (all.length < 2) return p;
+  const groupId = uid();
+  return { ...p, clips: p.clips.map((c) => (all.includes(c.id) ? { ...c, groupId } : c)) };
+}
+
+export function ungroupClips(p: Project, ids: string[]): Project {
+  const all = new Set(withGroup(p, ids));
+  if (!p.clips.some((c) => all.has(c.id) && c.groupId)) return p;
+  return { ...p, clips: p.clips.map((c) => (all.has(c.id) && c.groupId ? { ...c, groupId: undefined } : c)) };
 }
 
 /** Clipes dentro de uma caixa de seleção: faixas indicadas e intervalo de tempo [a, b]. */

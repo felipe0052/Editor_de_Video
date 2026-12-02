@@ -137,12 +137,13 @@ mod tests {
         .unwrap()
     }
 
-    /// Quadro do texto animado no tempo t (PNG em bytes).
+    /// Quadro do texto animado no tempo t (pixels RGB crus). Em PNG, o FFmpeg 9 grava dados que mudam
+    /// de um quadro para outro mesmo com a imagem igual; por isso a comparação é pelos pixels.
     fn quadro(anim: &str, t: f64) -> Vec<u8> {
         let f = drawtext(&texto(anim), 0, "[0:v]", 2.0).unwrap();
         let out = command("ffmpeg")
             .args(["-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=30:d=2", "-filter_complex", &f, "-map", "[b0]"])
-            .args(["-ss", &format!("{t}"), "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
+            .args(["-ss", &format!("{t}"), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
             .output()
             .unwrap();
         assert!(out.status.success(), "{anim}: {}", String::from_utf8_lossy(&out.stderr));

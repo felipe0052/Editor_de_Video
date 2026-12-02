@@ -7,7 +7,8 @@ import { isBlockedBrowserKey } from "../browserGuards";
 export type Action =
   | "play" | "split" | "delete" | "undo" | "redo" | "save" | "saveAs" | "open" | "newFile"
   | "deselect" | "selectAll" | "marker" | "nextMarker" | "prevMarker" | "detachAudio" | "duplicate"
-  | "zoomIn" | "zoomOut" | "zoomReset" | "timelineZoomIn" | "timelineZoomOut";
+  | "zoomIn" | "zoomOut" | "zoomReset" | "timelineZoomIn" | "timelineZoomOut"
+  | "anchor" | "group" | "ungroup";
 
 export const ACTIONS: { id: Action; name: string; def: string }[] = [
   { id: "play", name: "Play / Pause", def: "Space" },
@@ -31,6 +32,9 @@ export const ACTIONS: { id: Action; name: string; def: string }[] = [
   { id: "zoomReset", name: "Voltar o zoom do vídeo para 100%", def: "0" },
   { id: "timelineZoomIn", name: "Aproximar a timeline", def: "Ctrl+=" },
   { id: "timelineZoomOut", name: "Afastar a timeline", def: "Ctrl+-" },
+  { id: "anchor", name: "Prender / soltar do vídeo de baixo", def: "P" },
+  { id: "group", name: "Agrupar selecionados", def: "Ctrl+G" },
+  { id: "ungroup", name: "Desagrupar", def: "Ctrl+Shift+G" },
 ];
 
 export type Keymap = Record<Action, string>;
