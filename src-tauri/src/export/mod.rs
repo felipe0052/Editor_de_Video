@@ -317,9 +317,62 @@ fn build_args(job: &ExportJob) -> Result<Vec<String>, String> {
     args.extend(["-progress", "pipe:1", "-nostats", &job.output].map(String::from));
     Ok(args)
 }
+/// Versão principal do FFmpeg (ex.: (9, 1)); None se não der para ler (builds de desenvolvimento "N-…").
+fn ffmpeg_version() -> Option<(u32, u32)> {
+    static V: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        let out = command("ffmpeg").args(["-hide_banner", "-version"]).output().ok()?;
+        parse_ffmpeg_version(&String::from_utf8_lossy(&out.stdout))
+    })
+}
+
+fn parse_ffmpeg_version(s: &str) -> Option<(u32, u32)> {
+    let v = s.split_whitespace().nth(2)?.trim_start_matches('n');
+    let mut it = v.split(|c: char| !c.is_ascii_digit());
+    let major = it.next()?.parse().ok()?;
+    let minor = it.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+    Some((major, minor))
+}
+
+/// Opção para ler o filtro de um arquivo: `-/filter_complex` (FFmpeg 7.1+, o único que o 8+ aceita)
+/// ou `-filter_complex_script` (versões antigas, como a do apt no Ubuntu).
+fn filter_file_option(v: Option<(u32, u32)>) -> &'static str {
+    match v {
+        Some(v) if v < (7, 1) => "-filter_complex_script",
+        _ => "-/filter_complex",
+    }
+}
+
+/// O Windows limita a linha de comando a 32 767 caracteres (erro 206). Projetos longos
+/// (muitos clipes ou legendas) passam disso: o filtro vai para um arquivo temporário.
+fn move_filter_to_file(args: &mut [String]) -> Result<Option<std::path::PathBuf>, String> {
+    let total: usize = args.iter().map(|a| a.len() + 3).sum();
+    if total < 8000 {
+        return Ok(None);
+    }
+    let Some(i) = args.iter().position(|a| a == "-filter_complex") else { return Ok(None) };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let file = std::env::temp_dir().join(format!("editor-de-video-filtro-{}-{nanos}.txt", std::process::id()));
+    std::fs::write(&file, &args[i + 1]).map_err(|e| format!("Não consegui criar o arquivo temporário do filtro: {e}"))?;
+    args[i] = filter_file_option(ffmpeg_version()).into();
+    args[i + 1] = file.to_string_lossy().into_owned();
+    Ok(Some(file))
+}
+
 #[tauri::command]
 pub async fn export_video(app: AppHandle, state: State<'_, ExportState>, job: ExportJob) -> Result<(), String> {
-    let args = build_args(&job)?;
+    let mut args = build_args(&job)?;
+    let filter_file = move_filter_to_file(&mut args)?;
+    // Apaga o arquivo do filtro ao sair desta função, em qualquer caminho (sucesso, erro ou cancelamento)
+    struct Cleanup(Option<std::path::PathBuf>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Some(f) = &self.0 {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+    }
+    let _cleanup = Cleanup(filter_file);
     state.1.store(false, std::sync::atomic::Ordering::SeqCst);
     let mut child = command("ffmpeg")
         .args(&args)
@@ -555,6 +608,57 @@ mod tests {
 
     /// Exporta um job salvo em arquivo (o mesmo JSON que o botão "Exportar" manda).
     /// Uso: EXPORT_JOB=caminho\job.json cargo test --lib exporta_job_de_arquivo -- --ignored
+    #[test]
+    fn versao_do_ffmpeg_e_opcao_do_arquivo_de_filtro() {
+        let v = |s: &str| parse_ffmpeg_version(s);
+        assert_eq!(v("ffmpeg version 9.1-full_build-www.gyan.dev Copyright"), Some((9, 1)));
+        assert_eq!(v("ffmpeg version n7.1.1-6-g48c0f071d4-20250402 Copyright"), Some((7, 1)));
+        assert_eq!(v("ffmpeg version 4.4.2-0ubuntu0.22.04.1 Copyright"), Some((4, 4)));
+        assert_eq!(v("ffmpeg version N-118000-gabc Copyright"), None);
+        assert_eq!(filter_file_option(Some((4, 4))), "-filter_complex_script");
+        assert_eq!(filter_file_option(Some((7, 0))), "-filter_complex_script");
+        assert_eq!(filter_file_option(Some((7, 1))), "-/filter_complex");
+        assert_eq!(filter_file_option(Some((9, 1))), "-/filter_complex");
+        assert_eq!(filter_file_option(None), "-/filter_complex");
+        // Projeto pequeno: nada muda
+        let mut curto: Vec<String> = ["-filter_complex", "[0:v]null[vout]"].map(String::from).to_vec();
+        assert_eq!(move_filter_to_file(&mut curto).unwrap(), None);
+        assert_eq!(curto[0], "-filter_complex");
+    }
+
+    #[test]
+    #[ignore = "precisa do FFmpeg instalado"]
+    fn exporta_projeto_longo_sem_estourar_a_linha_de_comando() {
+        // 600 legendas: o filtro passa (muito) dos 32 767 caracteres que o Windows aceita (erro 206)
+        let d = std::env::temp_dir().join("editor_teste_longo");
+        std::fs::create_dir_all(&d).unwrap();
+        let out = d.join("saida.mp4");
+        let clips: Vec<ExportClip> = (0..600)
+            .map(|i| clip("subtitle", None, Some(&format!("Legenda número {i} com um texto bem comprido")), i as f64 * 0.25, 0.0, 0.25, 1.0))
+            .collect();
+        let job = ExportJob { output: out.to_string_lossy().into(), width: 320, height: 180, fps: 30, duration: 150.0, normalize: false, quality: Some("leve".into()), format: None, clips };
+        let mut args = build_args(&job).unwrap();
+        let tamanho: usize = args.iter().map(|a| a.len() + 3).sum();
+        println!("linha de comando sem o arquivo: {tamanho} caracteres");
+        assert!(tamanho > 32_767);
+        // Antes da correção: o Windows recusa iniciar
+        #[cfg(windows)]
+        {
+            let e = command("ffmpeg").args(&args).output().unwrap_err();
+            println!("sem arquivo: {e}");
+            assert_eq!(e.raw_os_error(), Some(206));
+        }
+        let file = move_filter_to_file(&mut args).unwrap().expect("devia usar arquivo");
+        println!("opção: {} {}", args.iter().find(|a| a.contains("filter_complex")).unwrap(), file.display());
+        let r = command("ffmpeg").args(&args).output().unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let probe = command("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", out.to_str().unwrap()]).output().unwrap();
+        let dur: f64 = String::from_utf8_lossy(&probe.stdout).trim().parse().unwrap();
+        println!("duração exportada: {dur}");
+        assert!((dur - 150.0).abs() < 0.5);
+    }
+
     #[test]
     #[ignore = "uso manual: defina EXPORT_JOB"]
     fn exporta_job_de_arquivo() {
