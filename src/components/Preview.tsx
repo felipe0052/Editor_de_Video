@@ -1,5 +1,5 @@
 import { CSSProperties, useEffect, useMemo, useRef, useState } from "react";
-import { Clip, MediaItem, Project, TEXT_ANIM, fmtTime, isSubTrack, projectFormat, resolveStyle, textAnimState, trackMix, visibleText, videoLayers } from "../model/types";
+import { Clip, MediaItem, Project, clipAt, fmtTime, isSubTrack, projectFormat, resolveStyle, textAnimAt, trackMix, transformAt, visibleText, videoLayers, volumeAt } from "../model/types";
 import { ClipFilter, EffectOverlays, layerCss, mediaCss, needsFilter } from "./fx";
 import { applyAudio, audioContext, prepareElement } from "./audio";
 
@@ -14,6 +14,9 @@ interface Props {
   below?: React.ReactNode;
   /** Cópias leves (proxy) por caminho do original: o preview usa a cópia; a exportação, sempre o original. */
   proxies?: Record<string, string>;
+  /** Escolhendo um ponto na tela (seguir objeto): recebe x e y em fração (0..1) do quadro do projeto. */
+  onPick?: (x: number, y: number) => void;
+  onCancelPick?: () => void;
 }
 
 const activeAt = (clips: Clip[], trackId: string, t: number) =>
@@ -39,6 +42,7 @@ function useSync(
   t: number,
   playing: boolean,
   audio: { volume: number; pan: number } | null, // null = mudo
+  offset = 0, // defasagem do áudio em segundos (+ = o som vem depois)
 ) {
   useEffect(() => {
     if (!el) return;
@@ -52,18 +56,21 @@ function useSync(
       el.dataset.src = url;
     }
     // Antes do inPoint (transição sem "sobra" de mídia) a imagem fica congelada no primeiro quadro
-    const target = Math.max(0, clip.inPoint + (t - clip.start) * clip.speed);
+    const src = clip.inPoint + (t - clip.start - offset) * clip.speed;
+    const target = Math.max(0, src);
+    // Defasagem positiva: o som só começa `offset` segundos depois do início do clipe
+    const waiting = offset > 0 && t - clip.start < offset;
     el.playbackRate = clip.speed;
-    el.muted = !audio;
-    if (audio) applyAudio(el, audio.volume * clip.volume * fadeFactor(clip, t), audio.pan, clip.audioFx);
+    el.muted = !audio || waiting;
+    if (audio) applyAudio(el, audio.volume * volumeAt(clip, t) * fadeFactor(clip, t), audio.pan, clip.audioFx);
     if (Math.abs(el.currentTime - target) > (playing ? 0.3 : 0.03)) el.currentTime = target;
-    const shouldPlay = playing && clip.inPoint + (t - clip.start) * clip.speed >= 0;
+    const shouldPlay = playing && !waiting && src >= 0;
     if (shouldPlay && el.paused) {
       audioContext();
       el.play().catch(() => {});
     }
     if (!shouldPlay && !el.paused) el.pause();
-  }, [el, clip, url, t, playing, audio?.volume, audio?.pan]);
+  }, [el, clip, url, t, playing, audio?.volume, audio?.pan, offset]);
 }
 
 /** Estilo visual da camada que está entrando, conforme o tipo de transição. */
@@ -84,12 +91,13 @@ function transitionStyle(c: Clip, t: number): CSSProperties {
 
 function textStyle(c: Clip, t: number): CSSProperties {
   const s = resolveStyle(c);
-  const end = c.start + c.duration;
-  const k = s.animation === "none" ? 1 : Math.max(0, Math.min(1, (t - c.start) / TEXT_ANIM, (end - t) / TEXT_ANIM));
-  const a = textAnimState(s.animation, k);
+  const a = textAnimAt(s, c.start, c.duration, t);
+  // Posição por keyframes (ex.: texto seguindo um objeto): x/y em % do quadro, igual à exportação
+  const tr = c.keyframes?.length || c.transform ? transformAt(c, t) : undefined;
   const pos: CSSProperties =
     s.position === "top" ? { top: "6%" } : s.position === "middle" ? { top: "50%", translate: "0 -50%" } : { bottom: isSubTrack(c.trackId) ? "4%" : "12%" };
   const moves: string[] = [];
+  if (tr && (tr.x || tr.y)) moves.push(`translate(${tr.x}cqw, ${tr.y}cqh)`);
   if (a.dx || a.dy) moves.push(`translate(${a.dx * 100}cqw, ${a.dy * 100}cqh)`);
   if (a.rise) moves.push(`translateY(${a.rise * 100}%)`);
   if (a.scale !== 1) moves.push(`scale(${a.scale})`);
@@ -98,6 +106,7 @@ function textStyle(c: Clip, t: number): CSSProperties {
     fontSize: `${s.size}cqh`,
     color: s.color,
     fontWeight: s.bold ? 700 : 400,
+    fontFamily: s.font ? `"${s.font}", Arial, "DejaVu Sans", sans-serif` : undefined,
     opacity: a.opacity,
     transform: moves.length ? moves.join(" ") : undefined,
     // Cresce/encolhe a partir da mesma borda que a exportação usa (texto embaixo cresce para cima)
@@ -121,14 +130,16 @@ function ClipView({ project, clip, media, time, playing, bypass, size, audible }
   const ref = useRef<HTMLVideoElement>(null);
   const mix = trackMix(project, clip.trackId);
   useSync(ref.current, media?.kind === "video" ? clip : undefined, media?.url, time, playing, audible ? { volume: mix.gain, pan: mix.pan } : null);
-  const fid = !bypass && needsFilter(clip) ? `fx-${clip.id}` : null;
-  const css = bypass ? {} : mediaCss(clip, fid, size.h);
+  // Com animação de cor/desfoque, os valores do tempo atual entram no lugar dos fixos
+  const vc = clipAt(clip, time);
+  const fid = !bypass && needsFilter(vc) ? `fx-${clip.id}` : null;
+  const css = bypass ? {} : mediaCss(vc, fid, size.h);
   const lc = layerCss(clip, time);
   return (
     <div className="layer" style={{ ...lc, opacity: (lc.opacity as number) * fadeFactor(clip, time) }}>
       {fid && (
         <svg className="fx-defs" aria-hidden>
-          <ClipFilter c={clip} id={fid} width={size.w} />
+          <ClipFilter c={vc} id={fid} width={size.w} />
         </svg>
       )}
       <video ref={ref} style={{ ...css, visibility: media?.kind === "video" ? "visible" : "hidden" }} />
@@ -163,11 +174,11 @@ function AudioLayer({ project, trackId, time, playing }: { project: Project; tra
   const clip = activeAt(project.clips, trackId, time);
   const media = project.media.find((m) => m.id === clip?.mediaId);
   const mix = trackMix(project, trackId);
-  useSync(ref.current, clip, media?.url, time, playing, { volume: mix.gain, pan: mix.pan });
+  useSync(ref.current, clip, media?.url, time, playing, { volume: mix.gain, pan: mix.pan }, (clip?.avOffset ?? 0) / 1000);
   return <audio ref={ref} />;
 }
 
-export function Preview({ project: original, time, playing, duration, onTogglePlay, onSeek, below, proxies }: Props) {
+export function Preview({ project: original, time, playing, duration, onTogglePlay, onSeek, below, proxies, onPick, onCancelPick }: Props) {
   // Só o preview enxerga o proxy (troca a URL da mídia); o projeto em si não muda
   const project = useMemo(
     () => (proxies && original.media.some((m) => proxies[m.path]) ? { ...original, media: original.media.map((m) => (proxies[m.path] ? { ...m, url: proxies[m.path] } : m)) } : original),
@@ -199,7 +210,7 @@ export function Preview({ project: original, time, playing, duration, onTogglePl
   const texts = project.clips.filter(
     (c) => project.tracks.find((t) => t.id === c.trackId)?.kind === "text" && time >= c.start && time < c.start + c.duration,
   );
-  const hasLooks = project.clips.some((c) => needsFilter(c) || c.effects);
+  const hasLooks = project.clips.some((c) => needsFilter(c) || c.effects || c.fxKeys?.length);
 
   return (
     <section className="panel preview">
@@ -215,7 +226,7 @@ export function Preview({ project: original, time, playing, duration, onTogglePl
           const s = resolveStyle(c);
           return (
             <div key={c.id} className="overlay-text" style={textStyle(c, time)}>
-              <span className={s.box ? "boxed" : "outlined"}>{visibleText(c.text ?? "", c.start, c.duration, s.animation, time)}</span>
+              <span className={s.box ? "boxed" : "outlined"}>{visibleText(c.text ?? "", c.start, c.duration, s.animation, time, c.words)}</span>
             </div>
           );
         })}
@@ -223,6 +234,22 @@ export function Preview({ project: original, time, playing, duration, onTogglePl
           <AudioLayer key={t.id} project={project} trackId={t.id} time={time} playing={playing} />
         ))}
         {bypass && <div className="compare-badge">ANTES</div>}
+        {onPick && (
+          <div
+            className="pick-layer"
+            title="Clique no centro do objeto que o clipe deve seguir (Esc cancela)"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              onPick((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              onCancelPick?.();
+            }}
+          >
+            <span>🎯 Clique no objeto que o clipe deve seguir</span>
+          </div>
+        )}
       </div>
       </div>
       <div className="transport">

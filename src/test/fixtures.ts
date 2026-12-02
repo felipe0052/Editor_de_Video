@@ -112,7 +112,30 @@ export function projetoTrilhas(): Project {
   };
 }
 
+/** Recursos de 02/12: volume animado, defasagem, cor animada, fonte, entrada/saída, posição do texto e palavras. */
+export function projetoRecursos(): Project {
+  const p = projetoBasico();
+  return {
+    ...p,
+    name: "recursos",
+    clips: [
+      clip("c-video", "t-v1", { mediaId: "m-video", start: 0, duration: 4, fxKeys: [{ t: 0, brightness: -20, contrast: 0, saturation: -100, temperature: 0, blur: 3 }, { t: 4, brightness: 10, contrast: 30, saturation: 0, temperature: 20, blur: 0 }] }),
+      clip("c-musica", "t-a1", { mediaId: "m-musica", start: 0, duration: 5, volumeKeys: [{ t: 0, v: 1 }, { t: 2, v: 0.2 }, { t: 4, v: 1 }], avOffset: 120 }),
+      clip("c-titulo", "t-text", {
+        text: "Seguindo o objeto", start: 0, duration: 3, volume: 0,
+        style: { size: 8, color: "#ffffff", position: "middle", animation: "pop", animOut: "slide", font: "Fonte Que Nao Existe" },
+        keyframes: [{ t: 0, x: -20, y: 10, scale: 1, rotation: 0, opacity: 1 }, { t: 3, x: 20, y: -10, scale: 1, rotation: 0, opacity: 1 }],
+      }),
+      clip("c-legenda", "t-sub", {
+        text: "uma palavra por vez", start: 1, duration: 2, volume: 0, style: { animation: "word" },
+        words: [{ start: 0, end: 0.3, text: "uma" }, { start: 0.4, end: 0.9, text: "palavra" }, { start: 1.2, end: 1.4, text: "por" }, { start: 1.5, end: 2, text: "vez" }],
+      }),
+    ],
+  };
+}
+
 export const EXPORT_FIXTURES: Record<string, { project: () => Project; width: number; height: number; fps: number }> = {
+  recursos_720p: { project: projetoRecursos, width: 1280, height: 720, fps: 30 },
   basico_1080p: { project: projetoBasico, width: 1920, height: 1080, fps: 30 },
   basico_vertical: { project: projetoBasico, width: 1080, height: 1920, fps: 30 },
   completo_720p: { project: projetoCompleto, width: 1280, height: 720, fps: 30 },

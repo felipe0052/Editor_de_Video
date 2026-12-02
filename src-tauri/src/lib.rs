@@ -1,9 +1,12 @@
 mod analyze;
 mod export;
+mod fonts;
 mod peaks;
 mod proc;
 mod proxy;
 mod reference;
+mod reverse;
+mod track;
 mod transcribe;
 
 /// Lê um arquivo de projeto (.mev) do disco.
@@ -101,6 +104,11 @@ pub fn run() {
             analyze::detect_scenes,
             analyze::sync_audio,
             transcribe::transcribe,
+            transcribe::whisper_models,
+            transcribe::download_whisper_model,
+            fonts::list_fonts,
+            reverse::make_reversed,
+            track::track_object,
             reference::fetch_reference,
             proxy::make_proxy,
             peaks::audio_peaks

@@ -19,6 +19,8 @@ import { ToolOutcome } from "./ai/tools";
 import { ExportDialog } from "./components/ExportDialog";
 import { buildSubtitles, ensureTranscript } from "./ai/subtitles";
 import { listen } from "@tauri-apps/api/event";
+import { followPath, reverseClip, setClipDuration, videoBelowAt, type TrackPoint } from "./model/edit";
+import { addSubtitle, importSrt, parseSrt, toSrt } from "./model/srt";
 import { NEW_TRACK, addMarker, addMarkers, anchorClips, deleteClips, detachAudio, detectBeats, groupClips, moveClips, moveMarker, nearestPeak, patchClips, pushOverlaps, removeMarker, setFades, splitClips, unanchorClips, ungroupClips, unlinkClips, zoomClips } from "./model/edit";
 import type { ClipAction } from "./components/Timeline";
 import { Action, Keymap, actionFor, isTypingTarget, loadKeymap, saveKeymap } from "./model/shortcuts";
@@ -345,13 +347,39 @@ Quer recuperá-las?`,
     };
   }, []);
 
-  async function generateSubtitles(clip: Clip, language: string) {
+  // Modelos de legenda instalados ("small" sempre; "medium" depois de baixado) e o download do medium
+  const [models, setModels] = useState<string[]>(["small"]);
+  const [modelProgress, setModelProgress] = useState<number | null>(null);
+  useEffect(() => {
+    invoke<string[]>("whisper_models").then(setModels).catch(() => {});
+    const un = listen<number>("model-progress", (e) => setModelProgress((p) => (p === null ? p : e.payload)));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+  async function downloadModel() {
+    const ok = await ask("Baixar o modelo de legenda mais preciso (Whisper medium, cerca de 1,5 GB)? Ele fica salvo neste computador e é conferido antes de usar.", {
+      title: "Legendas", kind: "info", okLabel: "Baixar", cancelLabel: "Cancelar",
+    });
+    if (!ok) return;
+    setModelProgress(0);
+    try {
+      await invoke("download_whisper_model");
+      setModels(await invoke<string[]>("whisper_models"));
+    } catch (e) {
+      await message(String(e), { title: "Baixar modelo", kind: "error" });
+    } finally {
+      setModelProgress(null);
+    }
+  }
+
+  async function generateSubtitles(clip: Clip, language: string, model?: string) {
     setSubProgress(0);
     try {
-      // Clicar no botão sempre transcreve de novo (o idioma pode ter mudado)
+      // Clicar no botão sempre transcreve de novo (o idioma ou o modelo podem ter mudado)
       let p = projectRef.current;
       p = { ...p, media: p.media.map((m) => (m.id === clip.mediaId ? { ...m, transcript: undefined } : m)) };
-      p = await ensureTranscript(p, clip, language);
+      p = await ensureTranscript(p, clip, language, model);
       const { project: next, count } = buildSubtitles(p, clip);
       commit(() => next);
       if (!count) await message("Não encontrei fala nesse clipe.", { title: "Legendas", kind: "info" });
@@ -359,6 +387,111 @@ Quer recuperá-las?`,
       await message(String(e instanceof Error ? e.message : e), { title: "Erro nas legendas", kind: "error" });
     } finally {
       setSubProgress(null);
+    }
+  }
+
+  // ---- Inverter (de trás para frente) ----
+  const [reverseProgress, setReverseProgress] = useState<number | null>(null);
+  useEffect(() => {
+    const un = listen<number>("reverse-progress", (e) => setReverseProgress((p) => (p === null ? p : e.payload)));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+  async function reverseSelected(clipId = selectedId) {
+    const p = projectRef.current;
+    const c = p.clips.find((x) => x.id === clipId);
+    const m = p.media.find((x) => x.id === c?.mediaId);
+    if (!c || !m || m.kind === "image") return;
+    if (m.reversedOf) return void commit((q) => reverseClip(q, c.id)); // volta para a original
+    // Já existe a cópia invertida desta mídia no projeto? Usa a mesma
+    const have = p.media.find((x) => x.reversedOf === m.id);
+    if (have) return void commit((q) => reverseClip(q, c.id, have));
+    setReverseProgress(0);
+    try {
+      const r = await invoke<{ path: string; duration: number }>("make_reversed", { path: m.path });
+      const rev: MediaItem = { id: uid(), name: `${m.name} (invertido)`, kind: m.kind, path: r.path, url: convertFileSrc(r.path), duration: r.duration, reversedOf: m.id };
+      commit((q) => reverseClip(q, c.id, rev));
+    } catch (e) {
+      await message(String(e), { title: "Inverter", kind: "error" });
+    } finally {
+      setReverseProgress(null);
+    }
+  }
+
+  // ---- Seguir um objeto (motion tracking) ----
+  const [picking, setPicking] = useState<string | null>(null); // clipe que vai seguir o objeto
+  const [trackProgress, setTrackProgress] = useState<number | null>(null);
+  useEffect(() => {
+    const un = listen<number>("track-progress", (e) => setTrackProgress((p) => (p === null ? p : e.payload)));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+  async function trackAt(clipId: string, x: number, y: number) {
+    setPicking(null);
+    const p = projectRef.current;
+    const c = p.clips.find((o) => o.id === clipId);
+    const base = c && videoBelowAt(p, c, time);
+    const m = p.media.find((o) => o.id === base?.mediaId);
+    if (!c || !base || !m) return;
+    const t0 = time;
+    const until = Math.min(c.start + c.duration, base.start + base.duration);
+    if (until - t0 < 0.2) return void message("Falta tempo: o clipe ou o vídeo de baixo acaba logo depois do cursor.", { title: "Seguir objeto", kind: "info" });
+    setTrackProgress(0);
+    try {
+      const fmt = projectFormat(p);
+      const r = await invoke<{ points: TrackPoint[]; lost: boolean }>("track_object", {
+        path: m.path, inPoint: base.inPoint + (t0 - base.start) * base.speed, duration: until - t0, speed: base.speed, x, y, projectW: fmt.width, projectH: fmt.height,
+      });
+      if (r.points.length < 2) return void message("Não consegui seguir esse ponto. Escolha um objeto com mais contraste.", { title: "Seguir objeto", kind: "info" });
+      commit((q) => ({ ...q, clips: q.clips.map((o) => (o.id === clipId ? followPath(o, r.points, t0 - o.start) : o)) }));
+      if (r.lost) {
+        const t = r.points[r.points.length - 1].t;
+        await message(`O objeto foi seguido por ${t.toFixed(1)} s e depois se perdeu (saiu da tela, ficou coberto ou mudou muito). Dá para continuar escolhendo o ponto de novo a partir dali.`, { title: "Seguir objeto", kind: "info" });
+      }
+    } catch (e) {
+      await message(String(e), { title: "Seguir objeto", kind: "error" });
+    } finally {
+      setTrackProgress(null);
+    }
+  }
+  useEffect(() => {
+    if (!picking) return;
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setPicking(null);
+    window.addEventListener("keydown", esc, true);
+    return () => window.removeEventListener("keydown", esc, true);
+  }, [picking]);
+
+  // ---- Legendas manuais e .srt ----
+  function addSubtitleAtCursor() {
+    const r = addSubtitle(projectRef.current, time);
+    commit(() => r.project);
+    setSelectedId(r.id);
+  }
+  async function importSrtFile() {
+    const path = await openDialog({ filters: [{ name: "Legendas", extensions: ["srt"] }] });
+    if (typeof path !== "string") return;
+    try {
+      const segs = parseSrt(await invoke<string>("read_text", { path }));
+      if (!segs.length) return void message("Não encontrei legendas nesse arquivo .srt.", { title: "Importar legendas", kind: "info" });
+      const r = importSrt(projectRef.current, segs, 0);
+      commit(() => r.project);
+      await message(`${r.count} legendas importadas na trilha Legendas.`, { title: "Importar legendas", kind: "info" });
+    } catch (e) {
+      await message(String(e), { title: "Importar legendas", kind: "error" });
+    }
+  }
+  async function exportSrtFile() {
+    const txt = toSrt(projectRef.current);
+    if (!txt) return void message("Não há legendas na trilha Legendas.", { title: "Exportar legendas", kind: "info" });
+    const base = projectRef.current.name.replace(/[\\/:*?"<>|]/g, "_") || "legendas";
+    const path = await saveDialog({ defaultPath: `${base}.srt`, filters: [{ name: "Legendas", extensions: ["srt"] }] });
+    if (!path) return;
+    try {
+      await invoke("write_text", { path: path.toLowerCase().endsWith(".srt") ? path : path + ".srt", contents: txt });
+    } catch (e) {
+      await message(String(e), { title: "Exportar legendas", kind: "error" });
     }
   }
 
@@ -587,6 +720,8 @@ Quer recuperá-las?`,
         const tr = project.clips.find((c) => c.id === clipId)?.trackId;
         return setSelIds(project.clips.filter((c) => c.trackId === tr).map((c) => c.id));
       }
+      case "reverse":
+        return void reverseSelected(clipId);
       case "anchor":
         return anchorSelected(ids);
       case "unanchor":
@@ -719,10 +854,15 @@ Quer recuperá-las?`,
           proxyState={proxyState}
           onImport={(items: MediaItem[]) => commit((p) => ({ ...p, media: [...p.media, ...items] }))}
           onAddText={addText}
+          onAddSubtitle={addSubtitleAtCursor}
+          onImportSrt={() => void importSrtFile()}
+          onExportSrt={() => void exportSrtFile()}
           onAdd={appendMedia}
           onRemove={removeMediaItems}
         />
         <Preview
+          onPick={picking ? (x, y) => void trackAt(picking, x, y) : undefined}
+          onCancelPick={() => setPicking(null)}
           project={project}
           proxies={proxies}
           time={time}
@@ -750,6 +890,15 @@ Quer recuperá-las?`,
           onSeek={(t) => setTime(Math.max(0, t))}
           onChange={(patch) => selectedId && updateClip(selectedId, patch)}
           onSubtitles={generateSubtitles}
+          models={models}
+          modelProgress={modelProgress}
+          onDownloadModel={() => void downloadModel()}
+          onDuration={(secs) => selectedId && commit((p) => setClipDuration(p, selectedId, secs))}
+          onReverse={() => void reverseSelected()}
+          reverseProgress={reverseProgress}
+          trackBase={selected ? videoBelowAt(project, selected, time) : undefined}
+          trackProgress={trackProgress}
+          onTrack={() => selectedId && (setPlaying(false), setPicking(selectedId))}
           subProgress={subProgress}
           onCommit={commit}
           selectedIds={selectedIds}

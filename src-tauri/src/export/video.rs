@@ -1,7 +1,7 @@
 //! Vídeo da exportação (dono: agente visual): chroma key, cor, efeitos, transformação/keyframes e fades.
 //! As fórmulas são as mesmas do preview (src/components/fx.tsx).
 
-use super::{ff_path, ExportClip, ExportEffects, Tf};
+use super::{ff_path, ExportClip, ExportEffects, FxKey, Tf};
 use std::fmt::Write as _;
 
 pub(super) fn hex6(c: &str) -> String {
@@ -30,6 +30,16 @@ pub(super) fn edge_passes(edge: f64, w: u32) -> usize {
 
 /// Cor: brilho/temperatura/matiz → contraste/saturação → lift/gamma/gain → LUT.
 pub(super) fn color_chain(c: &ExportClip) -> String {
+    let mut f = String::new();
+    if c.fx_keys.is_empty() {
+        f += &basic_color(c);
+    }
+    f += &grade_chain(c);
+    f
+}
+
+/// Brilho/temperatura/matiz, contraste e saturação fixos.
+fn basic_color(c: &ExportClip) -> String {
     let col = c.color.clone().unwrap_or_default();
     let mut f = String::new();
     let b = 1.0 + c.brightness / 100.0;
@@ -49,6 +59,13 @@ pub(super) fn color_chain(c: &ExportClip) -> String {
             let _ = write!(f, ",eq=saturation={sat:.4}");
         }
     }
+    f
+}
+
+/// Lift/gamma/gain e LUT (fixos mesmo com a animação de cor).
+fn grade_chain(c: &ExportClip) -> String {
+    let col = c.color.clone().unwrap_or_default();
+    let mut f = String::new();
     let lift = col.lift.unwrap_or([0.0; 3]);
     let gam = col.gamma.unwrap_or([1.0; 3]);
     let gain = col.gain.unwrap_or([1.0; 3]);
@@ -64,8 +81,8 @@ pub(super) fn color_chain(c: &ExportClip) -> String {
     f
 }
 
-/// Efeitos aplicados no quadro já redimensionado (h = altura de saída).
-pub(super) fn effects_chain(fx: &ExportEffects, w: u32, h: u32) -> String {
+/// Efeitos aplicados no quadro já redimensionado. `blur` troca o desfoque fixo pelo animado.
+pub(super) fn effects_chain_with(fx: &ExportEffects, w: u32, h: u32, blur: Option<&str>) -> String {
     let mut f = String::new();
     if fx.flip_h {
         f += ",hflip";
@@ -76,7 +93,9 @@ pub(super) fn effects_chain(fx: &ExportEffects, w: u32, h: u32) -> String {
     if fx.sharpen > 0.0 {
         let _ = write!(f, ",unsharp=5:5:{:.3}", fx.sharpen * 1.5);
     }
-    if fx.blur > 0.0 {
+    if let Some(b) = blur {
+        f += b;
+    } else if fx.blur > 0.0 {
         let _ = write!(f, ",gblur=sigma={:.3}", fx.blur * 0.005 * h as f64);
     }
     if fx.rgb_split > 0.0 {
@@ -194,12 +213,20 @@ pub(super) fn interp_opacity(ks: &[Tf], t: f64) -> f64 {
 pub(super) fn video_filter(c: &ExportClip, n: usize, idx: usize, w: u32, h: u32, fps: u32, tr_d: f64, missing: f64, fade_in: f64, fade_out: f64) -> Result<(String, bool), String> {
     let speed = if c.kind == "image" { 1.0 } else { c.speed };
     let mut v = format!("[{idx}:v]setpts=(PTS-STARTPTS)/{speed},fps={fps}");
+    // Animação de cor/desfoque: um sendcmd no começo troca os valores dos filtros com nome a cada quadro
+    let anim = if c.fx_keys.is_empty() { None } else { Some(fx_anim(c, n, h, fps, tr_d)?) };
+    if let Some(a) = &anim {
+        v += &a.sendcmd;
+    }
     if let Some(k) = &c.chroma {
         let _ = write!(v, ",format=yuva444p,chromakey=color=0x{}:similarity={:.3}:blend={:.3}", hex6(&k.color), k.similarity.max(0.01), k.blend);
         // Tira o reflexo verde/azul que sobra na borda (a "borda verde"). Mesma conta do preview.
         if let Some(t) = despill_type(&k.color) {
             let _ = write!(v, ",format=gbrap,despill=type={t}:mix=0.5:expand=0");
         }
+    }
+    if let Some(a) = &anim {
+        v += &a.color;
     }
     v += &color_chain(c);
     let _ = write!(v, ",scale={w}:{h}:force_original_aspect_ratio=decrease,setsar=1");
@@ -209,7 +236,7 @@ pub(super) fn video_filter(c: &ExportClip, n: usize, idx: usize, w: u32, h: u32,
         let er = vec!["erosion"; passes].join(",");
         let _ = write!(v, ",format=yuva444p,split[ck{n}a][ck{n}b];[ck{n}b]alphaextract,{er}[ck{n}m];[ck{n}a][ck{n}m]alphamerge");
     }
-    v += &effects_chain(&c.effects.clone().unwrap_or_default(), w, h);
+    v += &effects_chain_with(&c.effects.clone().unwrap_or_default(), w, h, anim.as_ref().map(|a| a.blur.as_str()));
     let _ = write!(v, ",format=yuva420p,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0");
     if missing > 0.001 {
         let _ = write!(v, ",tpad=start_duration={missing:.3}:start_mode=clone");
@@ -236,4 +263,76 @@ pub(super) fn video_filter(c: &ExportClip, n: usize, idx: usize, w: u32, h: u32,
     }
     let _ = write!(v, ",setpts=PTS+{:.3}/TB[v{n}]", c.start - tr_d);
     Ok((v, moved))
+}
+
+/// Filtros da animação de cor/desfoque e o sendcmd que muda os valores deles.
+pub(super) struct FxAnim {
+    sendcmd: String,
+    color: String,
+    blur: String,
+}
+
+/// Valores dos filtros para um ponto da animação (mesmas fórmulas do preview e dos ajustes fixos).
+/// Contraste: colorlevels faz a mesma conta do lutrgb ((v-0.5)*c+0.5, cortado em 0..1), mas aceita comandos.
+pub(super) fn fx_values(k: &FxKey, tint: f64, h: u32) -> Vec<(&'static str, &'static str, f64)> {
+    let b = 1.0 + k.brightness / 100.0;
+    let (t, m) = (k.temperature / 100.0, tint / 100.0);
+    let c = (1.0 + k.contrast / 100.0).max(0.0);
+    let (imin, imax, omin, omax) = if c >= 1.0 { (0.5 - 0.5 / c, 0.5 + 0.5 / c, 0.0, 1.0) } else { (0.0, 1.0, 0.5 - 0.5 * c, 0.5 + 0.5 * c) };
+    vec![
+        ("cm", "rr", b * (1.0 + 0.2 * t)),
+        ("cm", "gg", b * (1.0 - 0.15 * m)),
+        ("cm", "bb", b * (1.0 - 0.2 * t)),
+        ("lv", "rimin", imin), ("lv", "gimin", imin), ("lv", "bimin", imin),
+        ("lv", "rimax", imax), ("lv", "gimax", imax), ("lv", "bimax", imax),
+        ("lv", "romin", omin), ("lv", "gomin", omin), ("lv", "bomin", omin),
+        ("lv", "romax", omax), ("lv", "gomax", omax), ("lv", "bomax", omax),
+        ("eq", "saturation", (1.0 + k.saturation / 100.0).max(0.0)),
+        ("bl", "sigma", (k.blur * 0.005 * h as f64).max(0.0)),
+    ]
+}
+
+/// Ponto da animação no tempo local lt (interpolação linear, igual a fxAt no preview).
+pub(super) fn fx_key_at(ks: &[FxKey], lt: f64) -> FxKey {
+    let lerp = |get: fn(&FxKey) -> f64| -> f64 {
+        if lt <= ks[0].t {
+            return get(&ks[0]);
+        }
+        for p in ks.windows(2) {
+            if lt <= p[1].t {
+                let k = (lt - p[0].t) / (p[1].t - p[0].t).max(1e-6);
+                return get(&p[0]) + (get(&p[1]) - get(&p[0])) * k;
+            }
+        }
+        get(ks.last().unwrap())
+    };
+    FxKey { t: lt, brightness: lerp(|k| k.brightness), contrast: lerp(|k| k.contrast), saturation: lerp(|k| k.saturation), temperature: lerp(|k| k.temperature), blur: lerp(|k| k.blur) }
+}
+
+fn fx_anim(c: &ExportClip, n: usize, h: u32, fps: u32, t0: f64) -> Result<FxAnim, String> {
+    let tint = c.color.as_ref().map(|x| x.tint).unwrap_or(0.0);
+    let name = |f: &str| match f {
+        "cm" => format!("colorchannelmixer@cm{n}"),
+        "lv" => format!("colorlevels@lv{n}"),
+        "eq" => format!("eq@eq{n}"),
+        _ => format!("gblur@bl{n}"),
+    };
+    // Um passo por quadro: tempo do fluxo (começa t0 antes do clipe, por causa da transição)
+    let mut cmds = String::new();
+    let steps = ((c.duration + t0) * fps as f64).ceil() as usize;
+    for i in 0..=steps {
+        let st = i as f64 / fps as f64;
+        let vals = fx_values(&fx_key_at(&c.fx_keys, st - t0), tint, h);
+        let list: Vec<String> = vals.iter().map(|(f, o, v)| format!("{} {o} {v:.4}", name(f))).collect();
+        let _ = writeln!(cmds, "{st:.4} {};", list.join(", "));
+    }
+    let file = std::env::temp_dir().join(format!("editor_cor_{}_{n}.txt", std::process::id()));
+    std::fs::write(&file, cmds).map_err(|e| e.to_string())?;
+    let first = fx_values(&fx_key_at(&c.fx_keys, -t0), tint, h);
+    let opts = |f: &str| first.iter().filter(|(x, _, _)| *x == f).map(|(_, o, v)| format!("{o}={v:.4}")).collect::<Vec<_>>().join(":");
+    Ok(FxAnim {
+        sendcmd: format!(",sendcmd=f='{}'", ff_path(&file)),
+        color: format!(",{}={},{}={},{}={}", name("cm"), opts("cm"), name("lv"), opts("lv"), name("eq"), opts("eq")),
+        blur: format!(",{}={}", name("bl"), opts("bl")),
+    })
 }

@@ -250,3 +250,25 @@ Verificação: 101 testes TS, 9 testes Rust, 4 testes Rust com FFmpeg real (aná
 - **Prova (teste real de versão antiga para nova):** app de teste separado ("Editor Teste Atualizacao", chave de teste descartável, servidor local). 0.2.90 instalada → pediu `latest.json` → botão "Atualizar para 0.2.91" → baixou `novo-setup.exe` → instalou e reabriu → executável instalado com versão 0.2.91 → nova consulta sem botão. App de teste desinstalado depois.
 - O workflow assina com os segredos `TAURI_SIGNING_PRIVATE_KEY` e `..._PASSWORD` e para logo no começo se a chave faltar.
 - Quem tem a 0.2.0 não recebe o aviso (ela não tem o atualizador): precisa instalar a 0.3.0 uma vez. No Linux, só o AppImage se atualiza sozinho.
+
+## Branch `teste` (01–02/12): prender ao vídeo e lista de recursos
+
+Feito na branch `teste`, para o usuário testar no app (roteiro: TESTES_MANUAIS 29–41). Sem mídia de teste nesta máquina: o que dá para medir foi medido com vídeos e sons gerados pelo FFmpeg.
+
+| Recurso | Status | Evidência |
+|---|---|---|
+| Prender som/texto ao vídeo (`Clip.anchor`) | PARCIAL (falta o app real) | `anchor.test.ts`: mover, empurrar, aparar, dividir, velocidade, apagar o pai, Undo. Roda em todo commit (`history.ts`) |
+| Agrupar (`Clip.groupId`) | PARCIAL (falta o app real) | `anchor.test.ts` |
+| Duração editável | PARCIAL | `recursos.test.ts` (empurra o seguinte, fade cabe, limite da mídia) |
+| Legendas manuais e .srt | PARCIAL | `recursos.test.ts` (BOM, CRLF, tags, ida e volta, substituir trecho) |
+| Galeria de títulos, fonte, entrada/saída | PRONTA no motor; falta o app | Rust `recursos_novos_texto`: Courier New usada, troca entrada/saída no meio, texto andando por keyframes (metade esq. → dir.); `fonts::acha_as_fontes_do_sistema` (Arial normal e negrito); golden `recursos_720p` |
+| Volume ao longo do tempo | PRONTA no motor | Rust: rampa 0→1 mede 0,006 → 0,042 → 0,088 (RMS, tom de 1/8); TS: interpolação e divisão |
+| Defasagem A/V | PRONTA no motor | Rust: +500 ms silêncio até 1,5 s e corta no fim do clipe; −500 ms adianta e termina antes |
+| Inverter | PRONTA no motor | Rust `reverse`: vídeo de 23 s em 3 pedaços, quadros conferidos pelo tom de cinza nas emendas, áudio presente, reaproveita a cópia |
+| Cor e desfoque animados | PRONTA no motor | Rust: brilho −50 → +50 mede 64 → 128 → 192; contraste animado (colorlevels por comando) e desfoque animado aceitos pelo FFmpeg 9.1 |
+| Palavra por palavra no tempo da fala | PRONTA no motor | Formato real do whisper-cli `-ojf` conferido com fala gerada pela voz do Windows; Rust `junta_tokens_em_palavras`; TS: legendas guardam as palavras; golden com os tempos |
+| Whisper medium pelo app | PARCIAL (download não testado: 1,5 GB) | SHA-256 conferido com o publicado pelo Hugging Face antes de usar |
+| Seguir objeto | PRONTA no motor; falta o app | Rust: quadrado andando num vídeo real seguido com erro < 8 px; para quando o objeto some; conversão para projeto vertical (faixas pretas) |
+| Redução de ruído arnndn | NÃO FEITO (decisão do usuário) | — |
+
+Verificação: `tsc` ok · `vite build` ok · **143 testes TS** · **29 testes Rust** (todos, inclusive os que exportam com FFmpeg) · golden antigos idênticos (projetos antigos exportam igual) · o app abriu sem erro na interface (log vazio). Testes que exportam de verdade agora rodam um de cada vez (usavam os mesmos arquivos temporários).

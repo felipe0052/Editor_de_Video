@@ -11,9 +11,19 @@ export interface MediaItem {
   url: string; // URL do asset protocol para o preview
   duration: number; // segundos
   transcript?: Segment[]; // fala transcrita (tempos da mídia)
+  /** Esta mídia é a cópia invertida (de trás para frente) da mídia com este id. */
+  reversedOf?: string;
 }
 
 export interface Segment {
+  start: number;
+  end: number;
+  text: string;
+  /** Tempo de cada palavra (o Whisper fornece). Mesma base de tempo do segmento. */
+  words?: Word[];
+}
+
+export interface Word {
   start: number;
   end: number;
   text: string;
@@ -55,6 +65,85 @@ export interface Clip {
   anchor?: Anchor;
   /** Clipes do mesmo grupo são selecionados e movidos juntos. */
   groupId?: string;
+  /** Automação de volume: pontos (t = segundos desde o início do clipe). Quando existe, substitui `volume`. */
+  volumeKeys?: VolumeKey[];
+  /** Defasagem do áudio em milissegundos (+ = o som vem depois; − = antes). Só em clipes de áudio. */
+  avOffset?: number;
+  /** Animação de cor e desfoque (t = segundos desde o início do clipe). Quando existe, substitui esses ajustes. */
+  fxKeys?: FxKey[];
+  /** Tempo de cada palavra de um texto/legenda (t em segundos desde o início do clipe). Vem do Whisper. */
+  words?: Word[];
+}
+
+export interface VolumeKey {
+  t: number;
+  v: number; // 0..MAX_VOLUME
+}
+
+/** Um ponto da animação de cor/desfoque: os mesmos valores dos controles fixos. */
+export interface FxKey {
+  t: number;
+  brightness: number; // -50..50
+  contrast: number; // -100..100
+  saturation: number; // -100..100
+  temperature: number; // -100..100
+  blur: number; // 0..10
+}
+
+/** Interpolação linear de pontos {t, ...} no tempo local lt (antes do primeiro / depois do último: fica parado). */
+export function lerpKeys<K extends { t: number }>(ks: K[], lt: number, get: (k: K) => number): number {
+  if (lt <= ks[0].t) return get(ks[0]);
+  for (let i = 1; i < ks.length; i++) {
+    if (lt <= ks[i].t) {
+      const a = ks[i - 1], b = ks[i];
+      const p = (lt - a.t) / Math.max(1e-6, b.t - a.t);
+      return get(a) + (get(b) - get(a)) * p;
+    }
+  }
+  return get(ks[ks.length - 1]);
+}
+
+/** Volume do clipe no tempo t da timeline (automação ou fixo). */
+export function volumeAt(c: Clip, t: number): number {
+  return c.volumeKeys?.length ? lerpKeys(c.volumeKeys, t - c.start, (k) => k.v) : c.volume;
+}
+
+/** Valores fixos atuais de cor/desfoque, no formato de um ponto de animação. */
+export function fxKeyOf(c: Clip, t = 0): FxKey {
+  return {
+    t,
+    brightness: c.brightness ?? 0,
+    contrast: c.color?.contrast ?? 0,
+    saturation: c.color?.saturation ?? 0,
+    temperature: c.color?.temperature ?? 0,
+    blur: c.effects?.blur ?? 0,
+  };
+}
+
+/** Ponto de animação de cor/desfoque no tempo t da timeline. */
+export function fxAt(c: Clip, t: number): FxKey {
+  const ks = c.fxKeys!;
+  const lt = t - c.start;
+  return {
+    t: lt,
+    brightness: lerpKeys(ks, lt, (k) => k.brightness),
+    contrast: lerpKeys(ks, lt, (k) => k.contrast),
+    saturation: lerpKeys(ks, lt, (k) => k.saturation),
+    temperature: lerpKeys(ks, lt, (k) => k.temperature),
+    blur: lerpKeys(ks, lt, (k) => k.blur),
+  };
+}
+
+/** O clipe como fica no tempo t: com animação de cor/desfoque, os valores animados entram no lugar dos fixos. */
+export function clipAt(c: Clip, t: number): Clip {
+  if (!c.fxKeys?.length) return c;
+  const f = fxAt(c, t);
+  return {
+    ...c,
+    brightness: f.brightness,
+    color: { ...c.color, contrast: f.contrast, saturation: f.saturation, temperature: f.temperature },
+    effects: { ...c.effects, blur: f.blur },
+  };
 }
 
 export interface Anchor {
@@ -157,8 +246,28 @@ export interface TextStyle {
   bold: boolean;
   box: boolean; // faixa escura atrás
   position: "top" | "middle" | "bottom";
+  /** Animação de entrada (e de saída, quando `animOut` não existe). */
   animation: TextAnimation;
+  /** Animação de saída, se for diferente da de entrada. */
+  animOut?: TextAnimation;
+  /** Família da fonte (instalada no computador). Ausente = Arial/DejaVu de sempre. */
+  font?: string;
 }
+
+/** Animações que valem para a saída (máquina de escrever e palavra por vez são do texto inteiro). */
+export const OUT_ANIMATIONS: TextAnimation[] = ["none", "fade", "rise", "pop", "slide", "drop", "zoom"];
+
+/** Estilos prontos de título (galeria). Cada um só muda o que precisa. */
+export const TITLE_PRESETS: { name: string; style: Partial<TextStyle> }[] = [
+  { name: "Clássico", style: { size: 7, color: "#ffffff", bold: true, box: false, position: "bottom", animation: "fade", animOut: undefined, font: undefined } },
+  { name: "Título grande", style: { size: 12, color: "#ffffff", bold: true, box: false, position: "middle", animation: "zoom", animOut: "fade", font: "Impact" } },
+  { name: "Amarelo de destaque", style: { size: 9, color: "#ffd400", bold: true, box: false, position: "middle", animation: "pop", animOut: "fade" } },
+  { name: "Faixa embaixo", style: { size: 5.5, color: "#ffffff", bold: true, box: true, position: "bottom", animation: "slide", animOut: "fade" } },
+  { name: "Reels / TikTok", style: { size: 8, color: "#ffffff", bold: true, box: false, position: "middle", animation: "word", animOut: undefined } },
+  { name: "Máquina de escrever", style: { size: 6, color: "#e8e8e8", bold: false, box: true, position: "top", animation: "typewriter", animOut: "fade", font: "Courier New" } },
+  { name: "Elegante", style: { size: 7, color: "#f5e6c8", bold: false, box: false, position: "middle", animation: "rise", animOut: "fade", font: "Georgia" } },
+  { name: "Cai do topo", style: { size: 8, color: "#ffffff", bold: true, box: false, position: "top", animation: "drop", animOut: "rise" } },
+];
 
 export type TextAnimation = "none" | "fade" | "rise" | "pop" | "slide" | "drop" | "zoom" | "typewriter" | "word";
 
@@ -181,9 +290,19 @@ export const TEXT_ANIMATIONS: Record<TextAnimation, string> = {
  * Cada palavra ganha tempo proporcional ao tamanho (letras + 1). Na máquina de escrever o texto cresce
  * nos primeiros 70% e fica inteiro até o fim; em "uma palavra por vez" a última fica até o fim.
  */
-export function wordPieces(text: string, start: number, duration: number, anim: TextAnimation): { text: string; start: number; end: number }[] {
+export function wordPieces(text: string, start: number, duration: number, anim: TextAnimation, timed?: Word[]): { text: string; start: number; end: number }[] {
   const words = text.split(/\s+/).filter(Boolean);
   if (words.length <= 1 || (anim !== "typewriter" && anim !== "word")) return [{ text, start, end: start + duration }];
+  // Tempo real da fala (Whisper): cada palavra aparece quando é dita. Só vale se as palavras baterem com o texto.
+  if (timed && timed.length === words.length) {
+    const starts = timed.map((w) => start + Math.max(0, Math.min(duration, w.start)));
+    for (let i = 1; i < starts.length; i++) starts[i] = Math.max(starts[i], starts[i - 1]);
+    return words.map((w, i) => ({
+      text: anim === "typewriter" ? words.slice(0, i + 1).join(" ") : w,
+      start: i === 0 ? start : starts[i],
+      end: i + 1 < words.length ? starts[i + 1] : start + duration,
+    }));
+  }
   const span = anim === "typewriter" ? duration * 0.7 : duration;
   const weights = words.map((w) => [...w].length + 1);
   const total = weights.reduce((a, b) => a + b, 0);
@@ -201,8 +320,8 @@ export function wordPieces(text: string, start: number, duration: number, anim: 
 }
 
 /** O texto que aparece no tempo t (para máquina de escrever e palavra por vez). */
-export function visibleText(text: string, start: number, duration: number, anim: TextAnimation, t: number): string {
-  const pieces = wordPieces(text, start, duration, anim);
+export function visibleText(text: string, start: number, duration: number, anim: TextAnimation, t: number, timed?: Word[]): string {
+  const pieces = wordPieces(text, start, duration, anim, timed);
   return (pieces.find((p) => t >= p.start && t < p.end) ?? pieces[t < start ? 0 : pieces.length - 1]).text;
 }
 
@@ -244,6 +363,18 @@ export function textAnimState(a: TextAnimation, k: number): { opacity: number; s
     default:
       return base;
   }
+}
+
+/**
+ * Estado da animação de um texto no tempo t, com entrada e saída que podem ser diferentes.
+ * Na primeira metade do clipe vale a entrada; na segunda, a saída (igual à exportação em text.rs).
+ */
+export function textAnimAt(s: TextStyle, start: number, duration: number, t: number) {
+  const out = s.animOut ?? s.animation;
+  const kIn = Math.max(0, Math.min(1, (t - start) / TEXT_ANIM));
+  const kOut = Math.max(0, Math.min(1, (start + duration - t) / TEXT_ANIM));
+  if (out === s.animation) return textAnimState(s.animation, s.animation === "none" ? 1 : Math.min(kIn, kOut));
+  return t < start + duration / 2 ? textAnimState(s.animation, s.animation === "none" ? 1 : kIn) : textAnimState(out, out === "none" ? 1 : kOut);
 }
 
 export interface Track {

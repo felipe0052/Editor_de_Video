@@ -8,6 +8,10 @@ interface Props {
   media: MediaItem[];
   onImport: (items: MediaItem[]) => void;
   onAddText: () => void;
+  /** Legenda manual no cursor, e importar/exportar .srt (trilha Legendas). */
+  onAddSubtitle?: () => void;
+  onImportSrt?: () => void;
+  onExportSrt?: () => void;
   /** Põe a mídia no fim da trilha certa (botão ＋ / duplo clique). */
   onAdd: (mediaId: string) => void;
   /** Tira as mídias do projeto (o App confirma se estiverem em uso). Nunca apaga o arquivo do computador. */
@@ -106,7 +110,7 @@ const FILTERS: { id: Filter; label: string }[] = [
 /** Mídias que aparecem com o filtro escolhido. */
 export const filterMedia = (media: MediaItem[], f: Filter) => (f === "all" ? media : media.filter((m) => m.kind === f));
 
-export function MediaLibrary({ media: all, onImport, onAddText, onAdd, onRemove, proxyState = {} }: Props) {
+export function MediaLibrary({ media: all, onImport, onAddText, onAdd, onRemove, proxyState = {}, onAddSubtitle, onImportSrt, onExportSrt }: Props) {
   const [filter, setFilter] = useState<Filter>("all");
   const counts = { all: all.length, video: 0, audio: 0, image: 0 } as Record<Filter, number>;
   for (const m of all) counts[m.kind]++;
@@ -191,6 +195,9 @@ export function MediaLibrary({ media: all, onImport, onAddText, onAdd, onRemove,
       <div className="lib-actions">
         <button onClick={pick}>+ Importar</button>
         <button onClick={onAddText}>+ Texto</button>
+        {onAddSubtitle && <button onClick={onAddSubtitle} title="Legenda nova no cursor, na trilha Legendas (o texto se edita em Propriedades)">+ Legenda</button>}
+        {onImportSrt && <button onClick={onImportSrt} title="Põe as legendas de um arquivo .srt na trilha Legendas">⤓ .srt</button>}
+        {onExportSrt && <button onClick={onExportSrt} title="Salva as legendas da trilha Legendas num arquivo .srt">⤒ .srt</button>}
         {selected.length > 0 && (
           <button onClick={removeSelected} title="Tira da biblioteca (Delete). O arquivo no computador não é apagado.">
             🗑 Remover{selected.length > 1 ? ` (${selected.length})` : ""}

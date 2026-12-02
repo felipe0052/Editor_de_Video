@@ -51,6 +51,11 @@ export function buildExportJob(project: Project, s: ExportSettings) {
         fadeIn: c.fadeIn,
         fadeOut: c.fadeOut,
         style: c.text !== undefined ? resolveStyle(c) : undefined,
+        // Campos novos só quando existem (os jobs antigos continuam iguais)
+        ...(c.volumeKeys?.length ? { volumeKeys: c.volumeKeys.map((k) => ({ t: k.t, v: k.v * mix.gain })) } : {}),
+        ...(c.avOffset && track?.kind === "audio" ? { avOffset: c.avOffset } : {}),
+        ...(c.fxKeys?.length ? { fxKeys: c.fxKeys } : {}),
+        ...(c.words?.length ? { words: c.words.map((w) => ({ start: c.start + w.start, end: c.start + w.end, text: w.text })) } : {}),
       },
     ];
   });

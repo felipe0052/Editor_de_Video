@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { message, open } from "@tauri-apps/plugin-dialog";
-import { Clip, ColorAdjust, Effects, IDENTITY, Keyframe, MediaItem, Project, Transform, hasVisualBelow, moveClipToNewTopTrack, transformAt } from "../../model/types";
+import { Clip, ColorAdjust, Effects, FxKey, IDENTITY, Keyframe, MediaItem, Project, Transform, fxAt, fxKeyOf, hasVisualBelow, moveClipToNewTopTrack, transformAt } from "../../model/types";
+import { setFxKey } from "../../model/edit";
 import { LOOKS, applyLook, autoColor } from "../../model/looks";
 import { Section, Slider, pct, signed } from "./common";
 
@@ -219,6 +220,82 @@ export function EffectsSection({ clip, onChange }: { clip: Clip; onChange: OnCha
         <label><input type="checkbox" checked={!!fx.flipH} onChange={(e) => setFx({ flipH: e.target.checked || undefined })} /> Espelhar ↔</label>
         <label><input type="checkbox" checked={!!fx.flipV} onChange={(e) => setFx({ flipV: e.target.checked || undefined })} /> Virar ↕</label>
       </div>
+    </Section>
+  );
+}
+
+/**
+ * Animação de cor e desfoque (keyframes). Ligada, os controles gravam o valor no cursor; entre os pontos
+ * os valores mudam aos poucos. A opacidade animada fica em "Posição e animação".
+ */
+export function FxAnimationSection({ clip, time, onSeek, onChange }: { clip: Clip; time: number; onSeek: (t: number) => void; onChange: OnChange }) {
+  const on = !!clip.fxKeys?.length;
+  const local = time - clip.start;
+  const inside = local >= 0 && local <= clip.duration;
+  const cur = on ? fxAt(clip, inside ? time : clip.start) : fxKeyOf(clip);
+  const here = clip.fxKeys?.findIndex((k) => Math.abs(k.t - local) < 0.04) ?? -1;
+  const set = (patch: Partial<Omit<FxKey, "t">>) => inside && onChange({ fxKeys: setFxKey(clip, time, patch).fxKeys });
+  function toggle() {
+    if (on) {
+      // Desliga: fica o valor do cursor como ajuste fixo
+      onChange({ fxKeys: undefined, brightness: cur.brightness, color: { ...clip.color, contrast: cur.contrast, saturation: cur.saturation, temperature: cur.temperature }, effects: { ...clip.effects, blur: cur.blur || undefined }, look: undefined });
+    } else {
+      onChange({ fxKeys: [fxKeyOf(clip, 0), fxKeyOf(clip, Math.round(clip.duration * 100) / 100)], look: undefined });
+    }
+  }
+  return (
+    <Section title="🌗 Animar cor e desfoque">
+      <div className="ai-row">
+        <button className={on ? "on" : ""} onClick={toggle} title="Com keyframes, cada ajuste grava o valor no tempo do cursor">
+          {on ? "◆ Animando cor e desfoque" : "◇ Animar cor e desfoque"}
+        </button>
+      </div>
+      {!on && <p className="meta">Ex.: começar em preto e branco e ganhar cor, ou desfocar no fim. A opacidade animada fica em "Posição e animação".</p>}
+      {on && (
+        <>
+          {!inside && <div className="meta">Coloque o cursor dentro do clipe para editar os pontos.</div>}
+          <Slider label="Brilho" value={Math.round(cur.brightness)} min={-50} max={50} step={1} show={signed} onChange={(v) => set({ brightness: v })} />
+          <Slider label="Contraste" value={Math.round(cur.contrast)} min={-100} max={100} step={1} show={signed} onChange={(v) => set({ contrast: v })} />
+          <Slider label="Saturação" value={Math.round(cur.saturation)} min={-100} max={100} step={1} show={signed} onChange={(v) => set({ saturation: v })} />
+          <Slider label="Temperatura" value={Math.round(cur.temperature)} min={-100} max={100} step={1} show={signed} onChange={(v) => set({ temperature: v })} />
+          <Slider label="Desfoque" value={+cur.blur.toFixed(1)} min={0} max={10} step={0.1} show={(v) => v.toFixed(1)} onChange={(v) => set({ blur: v })} />
+          <div className="kf-list">
+            {clip.fxKeys!.map((k, i) => (
+              <span key={i} className={`kf ${i === here ? "here" : ""}`}>
+                <button className="mini" onClick={() => onSeek(clip.start + k.t)} title="Ir até este ponto">◆ {k.t.toFixed(2)}s</button>
+                {clip.fxKeys!.length > 2 && (
+                  <button className="mini" title="Apagar" onClick={() => onChange({ fxKeys: clip.fxKeys!.filter((_, j) => j !== i) })}>✕</button>
+                )}
+              </span>
+            ))}
+          </div>
+        </>
+      )}
+    </Section>
+  );
+}
+
+/** Seguir um objeto do vídeo de baixo (motion tracking): o clipe (texto, imagem ou vídeo por cima) vai atrás dele. */
+export function TrackingSection({ clip, base, progress, onStart }: { clip: Clip; base?: Clip; progress: number | null; onStart: () => void }) {
+  return (
+    <Section title="🎯 Seguir um objeto">
+      <p className="meta">
+        O clipe acompanha um objeto do vídeo de baixo (ex.: um nome em cima de uma pessoa, uma seta numa bola). Funciona melhor com objetos de bom contraste.
+      </p>
+      {progress !== null ? (
+        <div className="progress">
+          <div style={{ width: `${Math.round(progress * 100)}%` }} />
+          <span>Seguindo o objeto… {Math.round(progress * 100)}%</span>
+        </div>
+      ) : base ? (
+        <>
+          <button onClick={onStart}>Escolher o objeto no preview</button>
+          <p className="meta">1. Pare o cursor onde o objeto aparece. 2. Clique no botão e depois no centro do objeto na tela. O caminho vira keyframes de posição (dá para ajustar depois).</p>
+        </>
+      ) : (
+        <div className="meta">Coloque o cursor num ponto onde haja um vídeo embaixo deste clipe (numa trilha de vídeo mais baixa).</div>
+      )}
+      {clip.keyframes?.length ? <div className="meta">Este clipe já tem {clip.keyframes.length} keyframes de posição.</div> : null}
     </Section>
   );
 }

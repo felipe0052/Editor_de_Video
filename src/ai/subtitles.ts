@@ -1,35 +1,32 @@
 import { invoke } from "@tauri-apps/api/core";
-import { Clip, Project, Segment, uid } from "../model/types";
+import { Clip, Project, Segment, Word, uid } from "../model/types";
+import { SUB_TRACK, withSubTrack } from "../model/srt";
 
-export const SUB_TRACK = "t-sub";
+export { SUB_TRACK, withSubTrack };
 
-/** Garante que o projeto tenha a trilha de legendas (projetos antigos não têm). */
-export function withSubTrack(p: Project): Project {
-  if (p.tracks.some((t) => t.id === SUB_TRACK)) return p;
-  return { ...p, tracks: [...p.tracks, { id: SUB_TRACK, kind: "text", name: "Legendas" }] };
-}
-
-/** Transcreve a mídia do clipe (usa o cache salvo na mídia, se houver). */
-export async function ensureTranscript(p: Project, clip: Clip, language = "pt"): Promise<Project> {
+/** Transcreve a mídia do clipe (usa o cache salvo na mídia, se houver). `model`: "small" (padrão) ou "medium". */
+export async function ensureTranscript(p: Project, clip: Clip, language = "pt", model?: string): Promise<Project> {
   const media = p.media.find((m) => m.id === clip.mediaId);
   if (!media) throw new Error("Esse clipe não tem mídia.");
   if (media.kind === "image") throw new Error("Imagem não tem áudio.");
   if (media.transcript) return p;
-  const transcript = await invoke<Segment[]>("transcribe", { path: media.path, language });
+  const transcript = await invoke<Segment[]>("transcribe", { path: media.path, language, model: model ?? null });
   return { ...p, media: p.media.map((m) => (m.id === media.id ? { ...m, transcript } : m)) };
 }
 
-/** Trechos falados que aparecem no clipe, já em tempo da timeline. */
+/** Trechos falados que aparecem no clipe, já em tempo da timeline (as palavras também). */
 export function clipSpeech(p: Project, clip: Clip): Segment[] {
   const media = p.media.find((m) => m.id === clip.mediaId);
   const srcEnd = clip.inPoint + clip.duration * clip.speed;
   const toT = (s: number) => clip.start + (s - clip.inPoint) / clip.speed;
+  const clipEnd = clip.start + clip.duration;
   return (media?.transcript ?? [])
     .filter((s) => s.end > clip.inPoint && s.start < srcEnd)
     .map((s) => ({
       start: Math.max(toT(s.start), clip.start),
-      end: Math.min(toT(s.end), clip.start + clip.duration),
+      end: Math.min(toT(s.end), clipEnd),
       text: s.text,
+      words: s.words?.map((w): Word => ({ start: toT(w.start), end: toT(w.end), text: w.text })),
     }))
     .filter((s) => s.end - s.start > 0.05);
 }
@@ -52,6 +49,8 @@ export function buildSubtitles(p: Project, clip: Clip): { project: Project; coun
     speed: 1,
     volume: 0,
     brightness: 0,
+    // Tempo de cada palavra, relativo ao início da legenda (para "palavra por vez" no tempo da fala)
+    words: s.words?.length ? s.words.map((w) => ({ start: Math.max(0, w.start - s.start), end: Math.max(0, w.end - s.start), text: w.text })) : undefined,
   }));
   return { project: { ...q, clips: [...kept, ...subs] }, count: subs.length };
 }

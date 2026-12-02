@@ -42,7 +42,7 @@ export const PPS_MIN = 5;
 export const PPS_MAX = 200;
 export const clampPps = (v: number) => Math.round(Math.min(PPS_MAX, Math.max(PPS_MIN, v)));
 
-export type ClipAction = "seek" | "split" | "detach" | "unlink" | "duplicate" | "delete" | "peak" | "beats" | "newTrack" | "selectTrack" | "fade" | "noFade" | "anchor" | "unanchor" | "group" | "ungroup";
+export type ClipAction = "seek" | "split" | "detach" | "unlink" | "duplicate" | "delete" | "peak" | "beats" | "newTrack" | "selectTrack" | "fade" | "noFade" | "anchor" | "unanchor" | "group" | "ungroup" | "reverse";
 
 type Drag =
   | { kind: "move"; leadId: string; ids: string[]; x0: number; dt: number; toTrack?: string; moved: boolean; collapse: boolean }
@@ -453,6 +453,9 @@ export function Timeline(props: Props) {
                         </span>
                         {c.look && <em className="badge">{c.look}</em>}
                         {c.chroma && <em className="badge" title="Tela verde">🟩</em>}
+                        {c.volumeKeys?.map((k, i) => (
+                          <i key={"v" + i} className="vol-dot" style={{ left: k.t * pps }} title={`Volume ${Math.round(k.v * 100)}% em ${k.t.toFixed(2)}s`} />
+                        ))}
                         {c.keyframes?.map((k, i) => (
                           <i key={i} className="kf-dot" style={{ left: k.t * pps }} title={`Keyframe ${k.t.toFixed(2)}s`} />
                         ))}
@@ -490,6 +493,7 @@ export function Timeline(props: Props) {
           ["unanchor", "📌 Soltar do vídeo", anyAnchored],
           ["group", `⛓ Agrupar (${selectedIds.length})`, many],
           ["ungroup", "⛓ Desagrupar", !!c.groupId],
+          ["reverse", m?.reversedOf ? "⏪ Desfazer inversão" : "⏪ Inverter (de trás para frente)", !many && !!m && m.kind !== "image"],
           ["newTrack", "⬆ Mover para uma faixa nova", tk === "video" || tk === "audio"],
           ["fade", many ? `🔉 Fade de entrada e saída de 1 s (${selectedIds.length})` : "🔉 Fade de entrada e saída de 1 s", true],
           ["noFade", "Tirar o fade", !!(c.fadeIn || c.fadeOut)],

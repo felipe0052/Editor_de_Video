@@ -2,7 +2,7 @@
  * Operações de edição da timeline (Fase 2 e 3). Funções puras: recebem o projeto e devolvem outro,
  * sem React, para dar para testar. Nenhuma delas mexe nos arquivos do computador.
  */
-import { Clip, IDENTITY, Keyframe, Marker, Project, Track, addTrack, transformAt, uid } from "./types";
+import { Clip, FxKey, IDENTITY, Keyframe, MAX_VOLUME, Marker, MediaItem, Project, Track, VolumeKey, addTrack, fxAt, lerpKeys, transformAt, uid } from "./types";
 
 const trackOf = (p: Project, id: string) => p.tracks.find((t) => t.id === id);
 
@@ -191,9 +191,14 @@ export function splitClips(p: Project, ids: string[], t: number): { project: Pro
       if (!newLink.has(linkId)) newLink.set(linkId, uid());
       linkId = newLink.get(linkId);
     }
-    const right: Clip = { ...c, id: uid(), start: t, inPoint: c.inPoint + left * c.speed, duration: c.duration - left, transition: undefined, fadeIn: undefined, keyframes: undefined, linkId };
+    const vk = c.volumeKeys?.length ? splitKeys(c.volumeKeys, left, (lt) => ({ t: lt, v: lerpKeys(c.volumeKeys!, lt, (k) => k.v) })) : undefined;
+    const fk = c.fxKeys?.length ? splitKeys(c.fxKeys, left, (lt) => fxAt(c, c.start + lt)) : undefined;
+    const right: Clip = {
+      ...c, id: uid(), start: t, inPoint: c.inPoint + left * c.speed, duration: c.duration - left, transition: undefined, fadeIn: undefined, keyframes: undefined, linkId,
+      volumeKeys: vk?.[1], fxKeys: fk?.[1], words: undefined,
+    };
     rightIds.push(right.id);
-    return [{ ...c, duration: left, fadeOut: undefined }, right];
+    return [{ ...c, duration: left, fadeOut: undefined, volumeKeys: vk?.[0], fxKeys: fk?.[0], words: undefined }, right];
   });
   return rightIds.length ? { project: { ...p, clips }, rightIds } : { project: p, rightIds };
 }
@@ -229,9 +234,9 @@ export function detachAudio(p: Project, clipId: string): { project: Project; aud
   const linkId = c.linkId ?? uid();
   const audio: Clip = {
     id: uid(), trackId, mediaId: c.mediaId, start: c.start, inPoint: c.inPoint, duration: c.duration, speed: c.speed,
-    volume: c.volume, brightness: 0, fadeIn: c.fadeIn, fadeOut: c.fadeOut, audioFx: c.audioFx, linkId,
+    volume: c.volume, brightness: 0, fadeIn: c.fadeIn, fadeOut: c.fadeOut, audioFx: c.audioFx, linkId, volumeKeys: c.volumeKeys,
   };
-  const clips = q.clips.map((x) => (x.id === c.id ? { ...x, volume: 0, audioFx: undefined, linkId } : x));
+  const clips = q.clips.map((x) => (x.id === c.id ? { ...x, volume: 0, audioFx: undefined, volumeKeys: undefined, linkId } : x));
   return { project: { ...q, clips: [...clips, audio] }, audioId: audio.id };
 }
 
@@ -429,4 +434,118 @@ export function detectBeats(c: Clip, peaks: ArrayLike<number>, sensitivity = 0.5
     picked.push(k);
   }
   return picked.map((k) => peakTime(c, a + k));
+}
+
+// ---------------- Automação (pontos no tempo) ----------------
+
+/** Divide uma lista de pontos no tempo local `left`: a esquerda termina lá; a direita começa em 0. */
+function splitKeys<K extends { t: number }>(ks: K[], left: number, at: (lt: number) => K): [K[], K[]] {
+  const mid = at(left);
+  const l = [...ks.filter((k) => k.t < left - 1e-6), { ...mid, t: left }];
+  const r = [{ ...mid, t: 0 }, ...ks.filter((k) => k.t > left + 1e-6).map((k) => ({ ...k, t: k.t - left }))];
+  return [l, r];
+}
+
+const round2 = (v: number) => Math.round(v * 100) / 100;
+
+/** Grava (ou troca) um ponto de volume no tempo t da timeline. Sem automação ainda: cria com o volume atual nas pontas. */
+export function setVolumeKey(c: Clip, t: number, v: number): Clip {
+  const lt = round2(Math.max(0, Math.min(c.duration, t - c.start)));
+  const vol = Math.max(0, Math.min(MAX_VOLUME, v));
+  const base: VolumeKey[] = c.volumeKeys?.length ? c.volumeKeys : [{ t: 0, v: c.volume }, { t: round2(c.duration), v: c.volume }];
+  const ks = base.filter((k) => Math.abs(k.t - lt) >= 0.04);
+  return { ...c, volumeKeys: [...ks, { t: lt, v: vol }].sort((a, b) => a.t - b.t) };
+}
+
+/** Grava (ou troca) um ponto de cor/desfoque no tempo t da timeline. */
+export function setFxKey(c: Clip, t: number, patch: Partial<Omit<FxKey, "t">>): Clip {
+  const lt = round2(Math.max(0, Math.min(c.duration, t - c.start)));
+  const cur = fxAt(c, t);
+  const ks = c.fxKeys!.filter((k) => Math.abs(k.t - lt) >= 0.04);
+  return { ...c, fxKeys: [...ks, { ...cur, ...patch, t: lt }].sort((a, b) => a.t - b.t) };
+}
+
+// ---------------- Duração ----------------
+
+/**
+ * Muda a duração de uma imagem, texto ou legenda (vídeo e áudio ficam limitados ao tamanho da mídia).
+ * Os clipes seguintes da mesma faixa que ficariam por baixo são empurrados para depois.
+ */
+export function setClipDuration(p: Project, id: string, secs: number): Project {
+  const c = p.clips.find((x) => x.id === id);
+  if (!c) return p;
+  const m = p.media.find((x) => x.id === c.mediaId);
+  const max = m && m.kind !== "image" ? (m.duration - c.inPoint) / c.speed : 3600;
+  const d = round2(Math.max(0.1, Math.min(max, secs)));
+  if (Math.abs(d - c.duration) < 1e-9) return p;
+  const fit = (f?: number) => (f && f > d / 2 ? round2(d / 2) : f);
+  const clips = p.clips.map((x) =>
+    x.id === id
+      ? { ...x, duration: d, fadeIn: fit(x.fadeIn), fadeOut: fit(x.fadeOut), volumeKeys: x.volumeKeys?.filter((k) => k.t <= d), fxKeys: x.fxKeys?.filter((k) => k.t <= d), keyframes: x.keyframes?.filter((k) => k.t <= d) }
+      : x,
+  );
+  return pushOverlaps({ ...p, clips }, [id]);
+}
+
+// ---------------- Inverter (de trás para frente) ----------------
+
+/**
+ * Troca o clipe para a cópia invertida da mídia (ou de volta para a original), mantendo o mesmo trecho:
+ * o que era o fim do trecho passa a ser o começo. `reversed` é a mídia invertida (já gerada pelo Rust);
+ * entra na biblioteca se ainda não estiver. O arquivo original não muda.
+ */
+export function reverseClip(p: Project, clipId: string, reversed?: MediaItem): Project {
+  const c = p.clips.find((x) => x.id === clipId);
+  const cur = p.media.find((m) => m.id === c?.mediaId);
+  if (!c || !cur) return p;
+  // Já invertido: volta para a original; senão vai para a invertida
+  const target = cur.reversedOf ? p.media.find((m) => m.id === cur.reversedOf) : reversed;
+  if (!target) return p;
+  const media = p.media.some((m) => m.id === target.id) ? p.media : [...p.media, target];
+  const used = c.duration * c.speed;
+  const inPoint = Math.max(0, Math.min(target.duration - used, cur.duration - (c.inPoint + used)));
+  return { ...p, media, clips: p.clips.map((x) => (x.id === clipId ? { ...x, mediaId: target.id, inPoint, transition: undefined } : x)) };
+}
+
+// ---------------- Seguir um objeto (motion tracking) ----------------
+
+/** Posição do objeto rastreado: t em segundos desde o ponto inicial; x e y = centro, em fração (0..1) do quadro do projeto. */
+export interface TrackPoint {
+  t: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * Converte o caminho do objeto em keyframes de posição do clipe: o clipe acompanha o objeto mantendo
+ * a mesma distância que tinha dele no ponto inicial (`t0` = segundos desde o início do clipe).
+ * Guarda no máximo ~6 pontos por segundo; o resto o preview e a exportação interpolam.
+ */
+export function followPath(c: Clip, path: TrackPoint[], t0: number): Clip {
+  if (!path.length) return c;
+  const base = transformAt(c, c.start + t0);
+  const off = { x: base.x - (path[0].x - 0.5) * 100, y: base.y - (path[0].y - 0.5) * 100 };
+  const ks: Keyframe[] = [];
+  let last = -1;
+  path.forEach((p, i) => {
+    const t = round2(t0 + p.t);
+    if (t > c.duration + 1e-6) return;
+    if (last >= 0 && t - last < 0.16 && i !== path.length - 1) return;
+    ks.push({ x: round2((p.x - 0.5) * 100 + off.x), y: round2((p.y - 0.5) * 100 + off.y), scale: base.scale, rotation: base.rotation, opacity: base.opacity, t });
+    last = t;
+  });
+  // Antes do ponto inicial, o clipe fica como estava
+  const before = (c.keyframes ?? []).filter((k) => k.t < round2(t0) - 1e-6);
+  if (!before.length && t0 > 0.01) before.push({ x: base.x, y: base.y, scale: base.scale, rotation: base.rotation, opacity: base.opacity, t: 0 });
+  return { ...c, keyframes: [...before, ...ks], transform: undefined };
+}
+
+/** Vídeo embaixo do clipe `c` no tempo t (o da camada mais baixa abaixo dele), para seguir um objeto. */
+export function videoBelowAt(p: Project, c: Clip, t: number): Clip | undefined {
+  const layers = p.tracks.filter((x) => x.kind === "video").reverse().map((x) => x.id); // de baixo para cima
+  const own = layers.indexOf(c.trackId);
+  const allowed = own < 0 ? layers : layers.slice(0, own);
+  return p.clips
+    .filter((o) => o.id !== c.id && allowed.includes(o.trackId) && p.media.find((m) => m.id === o.mediaId)?.kind === "video" && t >= o.start && t < o.start + o.duration)
+    .sort((a, b) => allowed.indexOf(a.trackId) - allowed.indexOf(b.trackId))[0];
 }

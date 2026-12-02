@@ -1,4 +1,21 @@
-import { Clip, MediaItem, TEXT_ANIMATIONS, TRANSITION_NAMES, TextStyle, TransitionType, resolveStyle } from "../model/types";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Clip, MediaItem, OUT_ANIMATIONS, TEXT_ANIMATIONS, TITLE_PRESETS, TRANSITION_NAMES, TextStyle, TransitionType, resolveStyle } from "../model/types";
+
+/** Fontes instaladas (pedidas ao Rust uma vez por execução). */
+let fontCache: Promise<string[]> | null = null;
+function useFonts(): string[] {
+  const [fonts, setFonts] = useState<string[]>([]);
+  useEffect(() => {
+    fontCache ??= invoke<string[]>("list_fonts").catch(() => []);
+    let alive = true;
+    fontCache.then((f) => alive && setFonts(f));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return fonts;
+}
 
 interface Props {
   clip: Clip;
@@ -73,9 +90,25 @@ export function TextStyleControls({ clip, onChange }: Props) {
   if (clip.text === undefined) return null;
   const s = resolveStyle(clip);
   const set = (patch: Partial<TextStyle>) => onChange({ style: { ...clip.style, ...patch } });
+  const fonts = useFonts();
   return (
     <div className="subs-box">
       <span className="panel-title">Estilo do texto</span>
+      <div className="title-gallery" title="Estilos prontos: um clique aplica fonte, cor, posição e animação">
+        {TITLE_PRESETS.map((p) => (
+          <button key={p.name} className="mini" onClick={() => set(p.style)}>{p.name}</button>
+        ))}
+      </div>
+      <label className="field">
+        <span>Fonte</span>
+        <select value={s.font ?? ""} onChange={(e) => set({ font: e.target.value || undefined })}>
+          <option value="">Padrão (Arial)</option>
+          {s.font && !fonts.includes(s.font) && <option value={s.font}>{s.font} (não instalada)</option>}
+          {fonts.map((f) => (
+            <option key={f} value={f} style={{ fontFamily: `"${f}"` }}>{f}</option>
+          ))}
+        </select>
+      </label>
       <Num label="Tamanho" value={s.size} min={2} max={20} step={0.5} unit="%" onChange={(v) => set({ size: v })} />
       <div className="ai-row">
         <label className="field color-field">
@@ -92,13 +125,25 @@ export function TextStyleControls({ clip, onChange }: Props) {
         </label>
       </div>
       <label className="field">
-        <span>Animação</span>
+        <span>Animação de entrada</span>
         <select value={s.animation} onChange={(e) => set({ animation: e.target.value as TextStyle["animation"] })}>
           {(Object.keys(TEXT_ANIMATIONS) as TextStyle["animation"][]).map((k) => (
             <option key={k} value={k}>{TEXT_ANIMATIONS[k]}</option>
           ))}
         </select>
       </label>
+      <label className="field">
+        <span>Animação de saída</span>
+        <select value={s.animOut ?? ""} onChange={(e) => set({ animOut: (e.target.value || undefined) as TextStyle["animOut"] })}>
+          <option value="">Igual à entrada</option>
+          {OUT_ANIMATIONS.map((k) => (
+            <option key={k} value={k}>{TEXT_ANIMATIONS[k]}</option>
+          ))}
+        </select>
+      </label>
+      {clip.words?.length && (s.animation === "word" || s.animation === "typewriter") ? (
+        <div className="meta">As palavras aparecem no tempo em que são faladas (tempo do Whisper).</div>
+      ) : null}
       <div className="ai-row checks">
         <label><input type="checkbox" checked={s.bold} onChange={(e) => set({ bold: e.target.checked })} /> Negrito</label>
         <label><input type="checkbox" checked={s.box} onChange={(e) => set({ box: e.target.checked })} /> Faixa de fundo</label>

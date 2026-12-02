@@ -30,6 +30,41 @@ pub struct ExportStyle {
     boxed: bool,
     position: String, // top | middle | bottom
     animation: String, // none | fade | rise | pop | slide | drop | zoom
+    /// Animação de saída, se diferente da de entrada.
+    #[serde(default)]
+    anim_out: Option<String>,
+    /// Família da fonte instalada (ausente = fonte padrão).
+    #[serde(default)]
+    font: Option<String>,
+}
+
+/// Ponto da automação de volume (t = segundos desde o início do clipe; v já com o ganho da trilha).
+#[derive(Deserialize, Clone, Copy)]
+pub struct VolumeKey {
+    t: f64,
+    v: f64,
+}
+
+/// Ponto da animação de cor/desfoque (mesmos valores dos controles fixos).
+#[derive(Deserialize, Clone, Copy, Default)]
+#[serde(default)]
+pub struct FxKey {
+    t: f64,
+    brightness: f64,
+    contrast: f64,
+    saturation: f64,
+    temperature: f64,
+    blur: f64,
+}
+
+/// Palavra com o tempo em que é dita (tempo da timeline).
+#[derive(Deserialize, Clone)]
+pub struct TimedWord {
+    start: f64,
+    #[allow(dead_code)]
+    end: f64,
+    #[allow(dead_code)]
+    text: String,
 }
 
 #[derive(Deserialize, Clone, Default)]
@@ -122,6 +157,15 @@ pub struct ExportClip {
     effects: Option<ExportEffects>,
     #[serde(default)]
     audio_fx: Option<ExportAudioFx>,
+    #[serde(default)]
+    volume_keys: Vec<VolumeKey>,
+    /// Defasagem do áudio em ms (+ = o som vem depois).
+    #[serde(default)]
+    av_offset: f64,
+    #[serde(default)]
+    fx_keys: Vec<FxKey>,
+    #[serde(default)]
+    words: Vec<TimedWord>,
 }
 
 #[derive(Deserialize)]
@@ -433,6 +477,14 @@ pub fn cancel_export(state: State<'_, ExportState>) {
         let _ = c.kill();
     }
 }
+/// Testes que exportam de verdade gravam arquivos temporários com o mesmo nome (texto, opacidade, cor):
+/// rodam um de cada vez. No app só há uma exportação por vez.
+#[cfg(test)]
+pub(crate) fn tests_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +495,7 @@ mod tests {
             kind: kind.into(), path: path.map(Into::into), text: text.map(Into::into), start, in_point: inp, duration: dur, speed,
             volume: 1.0, brightness: 10.0, transition: None, fade_in: None, fade_out: None, style: None, layer: 0, pan: 0.0,
             color: None, lut: None, chroma: None, transform: None, keyframes: vec![], effects: None, audio_fx: None,
+            volume_keys: vec![], av_offset: 0.0, fx_keys: vec![], words: vec![],
         }
     }
 
@@ -483,6 +536,7 @@ mod tests {
     #[test]
     #[ignore = "precisa do FFmpeg instalado"]
     fn chroma_tira_a_borda_verde() {
+        let _vez = crate::export::tests_lock();
         // Contorno (x=102): antes ficava verde; agora o verde não passa dos outros canais
         let [r, g, b] = pixel_chroma(0.0, (102, 90));
         println!("contorno sem recorte: {r} {g} {b}");
@@ -507,6 +561,7 @@ mod tests {
     #[test]
     #[ignore = "precisa do FFmpeg instalado (gera as mídias de teste)"]
     fn exporta_projeto_com_todos_os_recursos() {
+        let _vez = crate::export::tests_lock();
         let d = std::env::temp_dir().join("editor_teste_export");
         std::fs::create_dir_all(&d).unwrap();
         let p = |n: &str| d.join(n).to_string_lossy().into_owned();
@@ -540,7 +595,7 @@ mod tests {
                 },
                 ExportClip { layer: 1, transform: Some(tf(0.0, 30.0, 0.35, 0.0, 0.8)), ..clip("image", Some(&p("b.png")), None, 6.0, 0.0, 2.0, 1.0) },
                 ExportClip { pan: 0.7, ..clip("audio", Some(&p("c.mp3")), None, 1.0, 0.0, 6.0, 1.0) },
-                ExportClip { style: Some(ExportStyle { size: 10.0, color: "#ffd400".into(), bold: true, boxed: false, position: "top".into(), animation: "rise".into() }), ..clip("text", None, Some("Título: \"teste\" 100%, ok"), 0.5, 0.0, 3.0, 1.0) },
+                ExportClip { style: Some(ExportStyle { size: 10.0, color: "#ffd400".into(), bold: true, boxed: false, position: "top".into(), animation: "rise".into(), anim_out: None, font: None }), ..clip("text", None, Some("Título: \"teste\" 100%, ok"), 0.5, 0.0, 3.0, 1.0) },
                 clip("subtitle", None, Some("Legenda com acento: ação, coração"), 2.0, 0.0, 3.0, 1.0),
             ],
         };
@@ -578,6 +633,7 @@ mod tests {
     #[test]
     #[ignore = "precisa do FFmpeg instalado"]
     fn exporta_webm_e_mp4_com_qualidade() {
+        let _vez = crate::export::tests_lock();
         let d = std::env::temp_dir().join("editor_teste_formatos");
         std::fs::create_dir_all(&d).unwrap();
         let src = d.join("a.mp4");
@@ -626,9 +682,148 @@ mod tests {
         assert_eq!(curto[0], "-filter_complex");
     }
 
+    // ---------------- Recursos de 02/12: exportação de verdade, medindo som e imagem ----------------
+
+    /// Exporta o job e devolve o caminho do arquivo.
+    fn exporta(job: &ExportJob) -> String {
+        let out = command("ffmpeg").args(build_args(job).unwrap()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        job.output.clone()
+    }
+
+    /// Volume médio (RMS) do áudio do arquivo entre a e b segundos (mono, 8 kHz).
+    fn rms(path: &str, a: f64, b: f64) -> f64 {
+        let o = command("ffmpeg")
+            .args(["-v", "error", "-ss", &format!("{a}"), "-t", &format!("{}", b - a), "-i", path, "-vn", "-ac", "1", "-ar", "8000", "-f", "f32le", "-"])
+            .output()
+            .unwrap();
+        let s: Vec<f32> = o.stdout.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        (s.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / s.len().max(1) as f64).sqrt()
+    }
+
+    /// Cinza médio do quadro no tempo t (quadro reduzido para 16x9).
+    fn cinza(path: &str, t: f64) -> f64 {
+        let o = command("ffmpeg")
+            .args(["-v", "error", "-ss", &format!("{t}"), "-i", path, "-frames:v", "1", "-vf", "scale=16:9,format=gray", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        o.stdout.iter().map(|v| *v as f64).sum::<f64>() / o.stdout.len().max(1) as f64
+    }
+
+    fn job(out: &str, d: f64, clips: Vec<ExportClip>) -> ExportJob {
+        ExportJob { output: out.into(), width: 320, height: 180, fps: 30, duration: d, clips, normalize: false, quality: None, format: None }
+    }
+
+    /// Rodar com: cargo test --lib recursos_novos -- --ignored --nocapture
+    #[test]
+    #[ignore = "precisa do FFmpeg instalado"]
+    fn recursos_novos_volume_defasagem_e_cor_animada() {
+        let _vez = crate::export::tests_lock();
+        let d = std::env::temp_dir().join("editor_teste_recursos_novos");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        gera(&["-f", "lavfi", "-i", "sine=f=440:d=4", &p("som.wav")]);
+        gera(&["-f", "lavfi", "-i", "color=c=0x808080:s=320x180:r=30:d=4", &p("cinza.mp4")]);
+
+        // 1) Automação de volume: 0 → 1 de 0 a 2 s, depois fica em 1
+        let mut c = clip("audio", Some(&p("som.wav")), None, 0.0, 0.0, 4.0, 1.0);
+        c.volume_keys = vec![VolumeKey { t: 0.0, v: 0.0 }, VolumeKey { t: 2.0, v: 1.0 }];
+        let out = exporta(&job(&p("volume.mp4"), 4.0, vec![c]));
+        let (a, b, z) = (rms(&out, 0.0, 0.3), rms(&out, 0.9, 1.1), rms(&out, 3.0, 3.5));
+        println!("volume: início {a:.3}, meio {b:.3}, fim {z:.3}");
+        // O tom de teste tem amplitude 1/8 (RMS ≈ 0,088): no meio da rampa, metade disso
+        assert!(a < 0.012 && (b / z - 0.5).abs() < 0.08 && z > 0.07, "automação de volume errada: {a} {b} {z}");
+
+        // 2) Defasagem: +500 ms (o som começa meio segundo depois do clipe)
+        let mut c = clip("audio", Some(&p("som.wav")), None, 1.0, 0.0, 2.0, 1.0);
+        c.av_offset = 500.0;
+        let out = exporta(&job(&p("defasagem.mp4"), 4.0, vec![c]));
+        let (antes, depois) = (rms(&out, 1.05, 1.45), rms(&out, 1.6, 2.9));
+        println!("defasagem +500: {antes:.3} → {depois:.3}, depois do clipe {:.3}", rms(&out, 3.1, 3.9));
+        assert!(antes < 0.005 && depois > 0.07 && rms(&out, 3.1, 3.9) < 0.005, "defasagem positiva errada");
+        // −500 ms: pula o começo do áudio (o clipe toca o som de 0,5 s em diante e acaba meio segundo antes)
+        let mut c = clip("audio", Some(&p("som.wav")), None, 0.0, 0.0, 2.0, 1.0);
+        c.av_offset = -500.0;
+        let out = exporta(&job(&p("defasagem_neg.mp4"), 3.0, vec![c]));
+        assert!(rms(&out, 0.0, 1.4) > 0.07 && rms(&out, 1.6, 2.5) < 0.005, "defasagem negativa errada");
+
+        // 3) Cor animada: brilho −50 → +50 em 3 s; desfoque e contraste mudando junto (o FFmpeg aceita os comandos)
+        let mut c = clip("video", Some(&p("cinza.mp4")), None, 0.0, 0.0, 4.0, 1.0);
+        c.brightness = 0.0;
+        c.fx_keys = vec![
+            FxKey { t: 0.0, brightness: -50.0, contrast: 0.0, saturation: 0.0, temperature: 0.0, blur: 0.0 },
+            FxKey { t: 3.0, brightness: 50.0, contrast: 0.0, saturation: -100.0, temperature: 0.0, blur: 5.0 },
+        ];
+        let out = exporta(&job(&p("cor.mp4"), 4.0, vec![c.clone()]));
+        let (g0, g1, g2) = (cinza(&out, 0.0), cinza(&out, 1.5), cinza(&out, 3.5));
+        println!("cor animada: {g0:.0} → {g1:.0} → {g2:.0}");
+        // 128 × 0,5 = 64; × 1,0 = 128; × 1,5 = 192 (com folga para a conversão de cor)
+        assert!((g0 - 64.0).abs() < 10.0 && (g1 - 128.0).abs() < 10.0 && (g2 - 192.0).abs() < 12.0, "brilho animado errado: {g0} {g1} {g2}");
+        // Contraste animado: +100 no fim deixa o cinza claro ainda mais claro (passa pelo colorlevels)
+        c.fx_keys[1].contrast = 100.0;
+        c.fx_keys[1].brightness = 20.0;
+        let out = exporta(&job(&p("contraste.mp4"), 4.0, vec![c]));
+        let g = cinza(&out, 3.5);
+        println!("contraste animado no fim: {g:.0}");
+        assert!(g > 175.0, "contraste animado não fez efeito: {g}");
+    }
+
+    /// Texto com fonte escolhida, entrada e saída diferentes, posição em keyframes e palavras no tempo da fala.
+    #[test]
+    #[ignore = "precisa do FFmpeg instalado"]
+    fn recursos_novos_texto() {
+        let _vez = crate::export::tests_lock();
+        let d = std::env::temp_dir().join("editor_teste_recursos_novos");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        let style = |anim: &str, out: Option<&str>, font: Option<&str>| ExportStyle {
+            size: 20.0, color: "#ffffff".into(), bold: true, boxed: false, position: "middle".into(), animation: anim.into(),
+            anim_out: out.map(Into::into), font: font.map(Into::into),
+        };
+        let mut t = clip("text", None, Some("TESTE"), 0.0, 0.0, 2.0, 1.0);
+        t.style = Some(style("fade", Some("slide"), Some("Courier New")));
+        // Entrada fade (no começo, meio apagado) e saída deslizando para a esquerda (no fim, o texto some do centro)
+        let args = build_args(&job(&p("texto.mp4"), 2.0, vec![t.clone()])).unwrap().join(" ");
+        assert!(args.contains("if(lt(t,1.000)"), "sem troca entrada/saída: {args}");
+        if cfg!(windows) {
+            assert!(args.to_lowercase().contains("cour"), "não usou a Courier New");
+        }
+        let out = exporta(&job(&p("texto.mp4"), 2.0, vec![t.clone()]));
+        let (inicio, meio, fim) = (cinza(&out, 0.1), cinza(&out, 1.0), cinza(&out, 1.93));
+        println!("texto: início {inicio:.1}, meio {meio:.1}, fim {fim:.1}");
+        assert!(meio > inicio && meio > 2.0, "o texto não apareceu");
+
+        // Posição em keyframes: o texto anda 40% para a direita; no fim, a metade direita do quadro fica mais clara
+        let mut t2 = clip("text", None, Some("O"), 0.0, 0.0, 2.0, 1.0);
+        t2.style = Some(style("none", None, None));
+        t2.keyframes = vec![Tf { t: 0.0, x: -30.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0 }, Tf { t: 2.0, x: 30.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0 }];
+        let out = exporta(&job(&p("texto_pos.mp4"), 2.0, vec![t2]));
+        let lado = |tt: f64| {
+            // Soma do brilho na metade esquerda e na direita do quadro inteiro (320x180)
+            let o = command("ffmpeg").args(["-v", "error", "-ss", &format!("{tt}"), "-i", &out, "-frames:v", "1", "-vf", "format=gray", "-f", "rawvideo", "-"]).output().unwrap();
+            let (mut e, mut d) = (0i64, 0i64);
+            for (i, v) in o.stdout.iter().enumerate() {
+                if i % 320 < 160 { e += *v as i64 } else { d += *v as i64 }
+            }
+            (e, d)
+        };
+        let (e0, d0) = lado(0.1);
+        let (e1, d1) = lado(1.9);
+        println!("posição: começo esq {e0} dir {d0}; fim esq {e1} dir {d1}");
+        assert!(e0 > d0 && d1 > e1, "o texto não andou da esquerda para a direita");
+
+        // Palavras no tempo da fala: a segunda palavra só aparece em 1,5 s (e não no meio, como na conta proporcional)
+        let mut w = clip("subtitle", None, Some("um dois"), 0.0, 0.0, 2.0, 1.0);
+        w.style = Some(style("word", None, None));
+        w.words = vec![TimedWord { start: 0.0, end: 1.4, text: "um".into() }, TimedWord { start: 1.5, end: 2.0, text: "dois".into() }];
+        let args = build_args(&job(&p("palavras.mp4"), 2.0, vec![w])).unwrap().join(" ");
+        assert!(args.contains("between(t,0.000,1.500)") && args.contains("between(t,1.500,2.000)"), "{args}");
+    }
+
     #[test]
     #[ignore = "precisa do FFmpeg instalado"]
     fn exporta_projeto_longo_sem_estourar_a_linha_de_comando() {
+        let _vez = crate::export::tests_lock();
         // 600 legendas: o filtro passa (muito) dos 32 767 caracteres que o Windows aceita (erro 206)
         let d = std::env::temp_dir().join("editor_teste_longo");
         std::fs::create_dir_all(&d).unwrap();
