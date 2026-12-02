@@ -99,13 +99,22 @@ scripts/setup.ps1       prepara uma máquina Windows
 
 ## Publicar uma nova versão (para o dono do repositório)
 
-1. Mude a versão em `src-tauri/tauri.conf.json` (por exemplo, `0.2.0`).
-2. Faça o commit e envie uma tag com o mesmo número:
+Toda mudança é feita e testada na branch **`teste`**. A `main` só recebe o que já passou nos testes, e só a `main` vira versão.
+
+1. Trabalhe na branch `teste`: `git switch teste`.
+2. Rode todos os testes automáticos com `npm run testar`. Ele confere a versão nos 5 arquivos e roda o TypeScript, o Vitest e o Rust com o FFmpeg de verdade. Precisa terminar com "Tudo passou".
+3. Teste no app o que mudou: `npm run tauri dev` e os itens de `TESTES_MANUAIS.md`.
+4. Mude a versão (por exemplo, `0.3.6`) nos 5 arquivos: `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` e `src-tauri/Cargo.lock`. Rode `npm run testar` de novo e faça o commit na `teste`.
+5. Junte na `main` e lance a versão:
    ```bash
-   git commit -am "versão 0.2.0" && git push
-   git tag v0.2.0 && git push origin v0.2.0
+   git switch main
+   git merge --ff-only teste
+   git push origin main
+   git tag v0.3.6 && git push origin v0.3.6
+   git switch teste
    ```
-3. O GitHub Actions compila tudo em cerca de 15 minutos e publica os arquivos em **Releases**.
+   O `--ff-only` garante que a `main` recebe exatamente os commits que foram testados.
+6. O GitHub Actions compila tudo em cerca de 20 minutos e publica os arquivos em **Releases**.
 
 ## Licença
 

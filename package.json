@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "testar": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/testar-tudo.ps1"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
